@@ -11,6 +11,8 @@ import de.caritas.cob.userservice.api.port.out.UserChatRepository;
 import de.caritas.cob.userservice.tenantservice.generated.web.model.Settings;
 import java.util.EnumSet;
 import java.util.Objects;
+import java.util.Set;
+import java.util.TreeSet;
 import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -70,27 +72,45 @@ public class AskerEmailCollectionPolicy {
     if (!masterAllowed(settings)) return false;
     var transaction = new TransactionTemplate(transactionManager);
     transaction.setReadOnly(true);
+    OwnedContexts owned;
     try {
-      return transaction.execute(
-          ignored ->
-              ownedTypes(user, authority.getId()).stream()
-                  .anyMatch(type -> typeAllowed(settings, type)));
+      owned = transaction.execute(ignored -> ownedContexts(user, authority.getId()));
     } catch (DataAccessException | TransactionException unavailable) {
       log.warn("Asker collection contexts unavailable: {}", unavailable.getClass().getSimpleName());
       throw new ServiceUnavailableException("Current asker collection contexts are unavailable");
     }
+    return owned.types().stream().anyMatch(type -> typeAllowed(settings, type))
+        || owned.otherTenants().stream().anyMatch(this::allowsForCounselling);
   }
 
-  private EnumSet<ConversationType> ownedTypes(User user, Long resolvedTenantId) {
+  /**
+   * An advice seeker may also be counselled by another Träger than the one they registered with
+   * (ORISO-Frontend#3066); there that Träger's own settings decide.
+   */
+  private boolean allowsForCounselling(Long tenantId) {
+    var settings = AskerIdentityPolicy.currentTenant(tenants, tenantId).getSettings();
+    return masterAllowed(settings) && typeAllowed(settings, ConversationType.AGENCY_COUNSELLING);
+  }
+
+  /**
+   * @param types what the account does with its own Träger
+   * @param otherTenants the other Träger whose agency counselling it uses
+   */
+  private record OwnedContexts(EnumSet<ConversationType> types, Set<Long> otherTenants) {}
+
+  private OwnedContexts ownedContexts(User user, Long resolvedTenantId) {
+    var otherTenants = new TreeSet<Long>();
     var types = EnumSet.noneOf(ConversationType.class);
     for (Session session : sessions.findByUser(user)) {
       if (session.getUser() == null
           || !Objects.equals(user.getUserId(), session.getUser().getUserId())) continue;
-      // A legacy null tenant is corroborated by its actual owner; an explicit foreign or invalid
-      // tenant must not supply a context for this account's collection policy.
-      if (session.getTenantId() != null
-          && (session.getTenantId() <= 0
-              || !Objects.equals(resolvedTenantId, session.getTenantId()))) continue;
+      // A legacy null tenant is corroborated by its actual owner. An invalid tenant supplies no
+      // context, another Träger only its own (never the one of the account), and in a single-tenant
+      // installation there is no other.
+      if (session.getTenantId() != null && session.getTenantId() <= 0) continue;
+      boolean elsewhere =
+          session.getTenantId() != null && !Objects.equals(resolvedTenantId, session.getTenantId());
+      if (elsewhere && (user.getTenantId() == null || session.getDeleteDate() != null)) continue;
       ConversationType type = session.getConversationType();
       if (type == null) {
         type =
@@ -100,7 +120,9 @@ public class AskerEmailCollectionPolicy {
                     ? ConversationType.AGENCY_COUNSELLING
                     : null;
       }
-      if (type == ConversationType.AGENCY_COUNSELLING) types.add(type);
+      if (type != ConversationType.AGENCY_COUNSELLING) continue;
+      if (elsewhere) otherTenants.add(session.getTenantId());
+      else types.add(type);
     }
     for (var membership : userChats.findByUser(user)) {
       if (membership.getUser() != null
@@ -110,7 +132,7 @@ public class AskerEmailCollectionPolicy {
         types.add(ConversationType.SELF_HELP);
       }
     }
-    return types;
+    return new OwnedContexts(types, otherTenants);
   }
 
   private boolean masterAllowed(Settings settings) {

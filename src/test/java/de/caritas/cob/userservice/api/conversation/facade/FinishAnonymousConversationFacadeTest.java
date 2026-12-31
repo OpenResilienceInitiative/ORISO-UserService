@@ -44,9 +44,11 @@ class FinishAnonymousConversationFacadeTest {
 
   @org.junit.jupiter.api.BeforeEach
   void allowUnclaimedGuestDeactivation() {
-    org.mockito.Mockito.lenient().when(claims.claimIdentityDeactivation(any())).thenReturn(true);
     org.mockito.Mockito.lenient()
-        .when(claims.claimNormalFinish(any()))
+        .when(claims.claimIdentityDeactivationAfterFinish(any(), any()))
+        .thenReturn(true);
+    org.mockito.Mockito.lenient()
+        .when(claims.claimNormalFinish(any(), any()))
         .thenReturn(
             de.caritas.cob.userservice.api.service.livechat.LiveChatAccountClaimService.FinishMode
                 .CONVERTIBLE_FINISH);
@@ -57,7 +59,7 @@ class FinishAnonymousConversationFacadeTest {
     var session = anonymousSession();
     mockAskerOwnsSession(session);
     when(sessionService.getSession(any())).thenReturn(Optional.of(session));
-    when(claims.claimNormalFinish(session.getUser().getUserId()))
+    when(claims.claimNormalFinish(session.getUser().getUserId(), session.getId()))
         .thenReturn(
             de.caritas.cob.userservice.api.service.livechat.LiveChatAccountClaimService.FinishMode
                 .KEEP_IDENTITY);
@@ -75,7 +77,7 @@ class FinishAnonymousConversationFacadeTest {
     var session = anonymousSession();
     mockAskerOwnsSession(session);
     when(sessionService.getSession(any())).thenReturn(Optional.of(session));
-    when(claims.claimNormalFinish(session.getUser().getUserId()))
+    when(claims.claimNormalFinish(session.getUser().getUserId(), session.getId()))
         .thenReturn(
             de.caritas.cob.userservice.api.service.livechat.LiveChatAccountClaimService.FinishMode
                 .LEGACY_DISABLE);
@@ -96,7 +98,9 @@ class FinishAnonymousConversationFacadeTest {
     mockAskerOwnsSession(session);
     when(sessionService.getSession(any())).thenReturn(Optional.of(session));
     when(sessionService.isAnonymousStyleRegistration(session)).thenReturn(true);
-    when(claims.claimIdentityDeactivation(session.getUser().getUserId())).thenReturn(false);
+    when(claims.claimIdentityDeactivationAfterFinish(
+            session.getUser().getUserId(), session.getId()))
+        .thenReturn(false);
     when(actionsRegistry.buildContainerForType(Session.class))
         .thenReturn(actionCommandMockProvider.getActionContainer(Session.class));
     finishAnonymousConversationFacade.finishConversation(session.getId());
@@ -138,7 +142,7 @@ class FinishAnonymousConversationFacadeTest {
         () -> this.finishAnonymousConversationFacade.finishConversation(1L));
   }
 
-  // --- an accepted Live Chat of another tenant (#774) ---------------------------------------
+  // an accepted Live Chat of another tenant (#774)
 
   /** Like the real tenant filter: the guest's session only shows in the technical tenant. */
   private void givenSessionOfAnotherTenant(Session session) {
@@ -428,5 +432,52 @@ class FinishAnonymousConversationFacadeTest {
         NotFoundException.class,
         () -> this.finishAnonymousConversationFacade.finishConversation(1L));
     verify(this.sessionService, times(1)).getSession(any());
+  }
+
+  /**
+   * #1050: the stored mark alone decides whether a registered conversation may be finished as an
+   * anonymous one, whatever its postcode. The classification is the real one of {@link
+   * SessionService}, not a stub.
+   */
+  private Session registeredSession(boolean marked, String postcode) {
+    Session session = anonymousSession();
+    session.setRegistrationType(Session.RegistrationType.REGISTERED);
+    session.setAnonymousStyle(marked);
+    session.setPostcode(postcode);
+    when(this.sessionService.getSession(any())).thenReturn(Optional.of(session));
+    when(this.sessionService.isAnonymousStyleRegistration(session)).thenCallRealMethod();
+    return session;
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(strings = {"00000", "10965"})
+  void finishConversation_Should_finish_When_theRegisteredConversationIsMarked(String postcode) {
+    Session session = registeredSession(true, postcode);
+    mockAskerOwnsSession(session);
+    givenActionContainers();
+    when(this.claims.claimIdentityDeactivationAfterFinish(
+            session.getUser().getUserId(), session.getId()))
+        .thenReturn(true);
+
+    this.finishAnonymousConversationFacade.finishConversation(session.getId());
+
+    verify(this.actionCommandMockProvider.getActionMock(DeactivateSessionActionCommand.class))
+        .execute(session);
+    verify(this.actionCommandMockProvider.getActionMock(DeactivateKeycloakUserActionCommand.class))
+        .execute(session.getUser());
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(strings = {"00000", "10965"})
+  void finishConversation_Should_refuseAndKeepTheIdentity_When_theRegisteredConversationIsUnmarked(
+      String postcode) {
+    Session session = registeredSession(false, postcode);
+
+    assertThrows(
+        ForbiddenException.class,
+        () -> this.finishAnonymousConversationFacade.finishConversation(session.getId()));
+
+    // An ordinary enquiry never reaches the identity handling: no claim, no deactivation.
+    org.mockito.Mockito.verifyNoInteractions(this.claims, this.actionsRegistry);
   }
 }

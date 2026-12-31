@@ -221,7 +221,7 @@ class CaseHandoverLeaveAdminPowerMariaDbIT {
     assertThat(leaveTasks()).isEmpty();
   }
 
-  // ── world building ────────────────────────────────────────────────────────
+  // world building
 
   private void queueLeaves(RoomRef... rooms) {
     transactions.executeWithoutResult(

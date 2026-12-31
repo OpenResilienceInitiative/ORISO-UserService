@@ -38,6 +38,8 @@ public interface DtoMapperUtils {
         .description(agencyDTO.getDescription())
         .teamAgency(agencyDTO.getTeamAgency())
         .offline(agencyDTO.getOffline())
+        .legalTextsMissing(agencyDTO.getLegalTextsMissing())
+        .legallyBlockedTopicIds(agencyDTO.getLegallyBlockedTopicIds())
         .topicIds(agencyDTO.getTopicIds());
   }
 

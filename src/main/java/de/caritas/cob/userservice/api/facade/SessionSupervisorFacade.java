@@ -31,15 +31,18 @@ import de.caritas.cob.userservice.api.supervision.SupervisionNotes;
 import de.caritas.cob.userservice.api.supervision.SupervisionReason;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.stream.Collectors;
 import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.lang.Nullable;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
@@ -521,6 +524,7 @@ public class SessionSupervisorFacade {
                     sessionId.equals(row.getSession().getId())
                         && Boolean.FALSE.equals(row.getIsActive())
                         && !row.isTemporary()
+                        && row.getSupervisorConsultant() != null
                         && actor.getId().equals(row.getSupervisorConsultant().getId()))
             .orElseThrow(() -> new NotFoundException("No pending return"));
     if (!returnEligibility(actor).test(cover)) {
@@ -692,13 +696,6 @@ public class SessionSupervisorFacade {
     }
   }
 
-  /**
-   * Remove a supervisor from a session.
-   *
-   * @param sessionId the session ID
-   * @param supervisorId the supervisor ID to remove
-   * @param removedByConsultant the consultant removing the supervisor
-   */
   @Transactional
   public void removeSupervisor(Long sessionId, Long supervisorId, Consultant removedByConsultant) {
     // Get session
@@ -759,6 +756,62 @@ public class SessionSupervisorFacade {
   }
 
   /**
+   * #1117: takes a still-active supervisor out of the client room they observed, just before the
+   * supervision row is deleted together with the session ({@code SupervisionRoomPurge}). The client
+   * room can outlive the session; without this the supervisor would stay in it with no row that
+   * shows them or lets anyone remove them. The side room is purged with the session, so it is not
+   * left here.
+   *
+   * <p>A kick that does not happen now is queued durably, as on every other removal; a room whose
+   * state already shows the supervisor gone counts as left.
+   *
+   * @param sessionSupervisorId the supervision row about to be deleted
+   * @return true when the supervision has ended, or the supervisor is out of the room or a durable
+   *     removal is queued; false otherwise, so the caller must keep the row
+   */
+  @Transactional
+  public boolean releaseObservedRoomBeforeDeletion(Long sessionSupervisorId) {
+    SessionSupervisor supervisor =
+        sessionSupervisorRepository.findById(sessionSupervisorId).orElse(null);
+    if (supervisor == null || !Boolean.TRUE.equals(supervisor.getIsActive())) {
+      return true;
+    }
+    Consultant supervisorConsultant = supervisor.getSupervisorConsultant();
+    String supervisorMatrixUserId =
+        supervisorConsultant == null ? null : supervisorConsultant.getMatrixUserId();
+    if (supervisorMatrixUserId == null || supervisorMatrixUserId.isEmpty()) {
+      return true;
+    }
+    Session session = supervisor.getSession();
+    // A supervisor who now owns the case keeps their own conversation.
+    boolean ownsTheCase =
+        session.getConsultant() != null
+            && supervisorConsultant.getId() != null
+            && supervisorConsultant.getId().equals(session.getConsultant().getId());
+    boolean released =
+        ownsTheCase
+            || removeFromRoomOrQueue(
+                observedRoomOf(session),
+                supervisorMatrixUserId,
+                kickOperatorsOf(session, null),
+                supervisor,
+                "client")
+            // Nobody could act (no operator, the supervisor cannot log in), but the room state may
+            // show them gone already, e.g. a deactivated account: then nothing is left to release.
+            || matrixSynapseService
+                .isOutOfRoom(observedRoomOf(session), supervisorMatrixUserId)
+                .orElse(false);
+    if (released) {
+      // Ended at once, with the kick or the queued removal: the removal worker skips a supervisor
+      // whose row is still active, and a row kept after all must not claim a working supervision.
+      supervisor.setIsActive(false);
+      supervisor.setRemovedDate(LocalDateTime.now());
+      sessionSupervisorRepository.save(supervisor);
+    }
+    return released;
+  }
+
+  /**
    * Get all active supervisors for a session.
    *
    * @param sessionId the session ID
@@ -773,6 +826,62 @@ public class SessionSupervisorFacade {
    * an active supervisor. The tenant-filtered session lookup fails closed for cross-tenant ids.
    */
   public List<SessionSupervisor> getSupervisors(Long sessionId, Consultant requestingConsultant) {
+    Session session = requireAccessToSupervisions(sessionId, requestingConsultant);
+    if (isAnonymousForSupervision(session)) {
+      return List.of();
+    }
+    // Reconcile on open: the owner asks for the supervisors whenever the case opens, so a case
+    // handed over before the owner was synced into its side room repairs itself here.
+    if (session.isAdvisedBy(requestingConsultant)) {
+      ensureOwnerInSupervisionSideRooms(sessionId);
+    }
+    return getSupervisors(sessionId);
+  }
+
+  /** A side room whose supervisions have all ended; {@code endedAt} is the end of the last one. */
+  public record EndedSupervisionRoom(String matrixRoomId, LocalDateTime endedAt) {}
+
+  /**
+   * ORISO-Frontend#2974: the side rooms kept as the history of ended supervisions, oldest first,
+   * for the same people as {@link #getSupervisors(Long, Consultant)}. Names nobody, and changes
+   * nothing: whoever is not in a room does not get in by asking.
+   */
+  public List<EndedSupervisionRoom> getEndedSupervisionRooms(
+      Long sessionId, Consultant requestingConsultant) {
+    Session session = requireAccessToSupervisions(sessionId, requestingConsultant);
+    if (isAnonymousForSupervision(session)) {
+      return List.of();
+    }
+    var rows = sessionSupervisorRepository.findBySessionId(sessionId);
+    var roomsInUse =
+        rows.stream()
+            .filter(row -> Boolean.TRUE.equals(row.getIsActive()))
+            .map(SessionSupervisor::getMatrixRoomId)
+            .collect(Collectors.toSet());
+    var endOfRoom = new LinkedHashMap<String, LocalDateTime>();
+    for (var row : rows) {
+      var roomId = row.getMatrixRoomId();
+      // Rows older than ADR-008 name the chat with the advice seeker.
+      if (roomId == null
+          || roomId.isBlank()
+          || roomId.equals(session.getMatrixRoomId())
+          || roomsInUse.contains(roomId)) {
+        continue;
+      }
+      var ended = row.getRemovedDate();
+      var known = endOfRoom.get(roomId);
+      endOfRoom.put(
+          roomId, known == null || (ended != null && ended.isAfter(known)) ? ended : known);
+    }
+    return endOfRoom.entrySet().stream()
+        .map(room -> new EndedSupervisionRoom(room.getKey(), room.getValue()))
+        .sorted(
+            Comparator.comparing(
+                EndedSupervisionRoom::endedAt, Comparator.nullsFirst(Comparator.naturalOrder())))
+        .toList();
+  }
+
+  private Session requireAccessToSupervisions(Long sessionId, Consultant requestingConsultant) {
     Session session =
         sessionRepository
             .findById(sessionId)
@@ -786,15 +895,7 @@ public class SessionSupervisorFacade {
     if (!session.isAdvisedBy(requestingConsultant) && !activeSupervisor) {
       throw new ForbiddenException("Consultant does not have access to this supervision session");
     }
-    if (isAnonymousForSupervision(session)) {
-      return List.of();
-    }
-    // Reconcile on open: the owner asks for the supervisors whenever the case opens, so a case
-    // handed over before the owner was synced into its side room repairs itself here.
-    if (session.isAdvisedBy(requestingConsultant)) {
-      ensureOwnerInSupervisionSideRooms(sessionId);
-    }
-    return getSupervisors(sessionId);
+    return session;
   }
 
   /**
@@ -839,6 +940,37 @@ public class SessionSupervisorFacade {
           sessionId,
           e.getMessage());
     }
+  }
+
+  /**
+   * ORISO-Frontend#2974: whoever hands a case over loses its supervision side rooms, those of ended
+   * supervisions included; the supervisors keep theirs. The removals join the caller's transaction,
+   * so a rolled-back handover removes nobody, and the repair worker carries them out and retries
+   * them. A former owner who supervises the case or owns it again by then keeps the rooms of
+   * running supervisions; the room of an ended one is not reopened.
+   *
+   * @param formerOwner the owner before the handover; null when the case had none
+   */
+  @Transactional
+  public void queueFormerOwnerRemoval(
+      Session session, @Nullable Consultant formerOwner, Consultant newOwner) {
+    if (formerOwner == null
+        || formerOwner.getId().equals(newOwner.getId())
+        || !ConsultantChatIdentityService.hasChatIdentity(formerOwner)) {
+      return;
+    }
+    sessionSupervisorRepository.findBySessionId(session.getId()).stream()
+        .map(SessionSupervisor::getMatrixRoomId)
+        // Rows older than ADR-008 name the client room, which has its own handover rules.
+        .filter(id -> id != null && !id.isBlank() && !id.equals(session.getMatrixRoomId()))
+        .distinct()
+        .forEach(
+            roomId ->
+                matrixRepairService.enqueueRemovalInCurrentTransaction(
+                    roomId,
+                    formerOwner.getMatrixUserId(),
+                    newOwner.getMatrixUserId(),
+                    session.getId()));
   }
 
   private void joinOwnerIfMissing(
@@ -1254,15 +1386,17 @@ public class SessionSupervisorFacade {
    * operator in turn, then the supervisor leaves with their own token (always allowed, whatever
    * power levels the room has), and only if all of that fails the removal is queued durably, in the
    * caller's transaction, as the first operator, until it succeeds.
+   *
+   * @return false only when the supervisor is still in the room and no removal could be queued
    */
-  private void removeFromRoomOrQueue(
+  private boolean removeFromRoomOrQueue(
       String roomId,
       String supervisorMatrixUserId,
       List<String> operatorMatrixUserIds,
       SessionSupervisor supervisor,
       String roomLabel) {
     if (roomId == null || roomId.isEmpty()) {
-      return;
+      return true;
     }
     String supervisorName = supervisor.getSupervisorConsultant().getUsername();
     boolean removed = false;
@@ -1281,7 +1415,7 @@ public class SessionSupervisorFacade {
     }
     if (removed) {
       log.info("Removed supervisor {} from {} room {}", supervisorName, roomLabel, roomId);
-      return;
+      return true;
     }
     if (operatorMatrixUserIds.isEmpty()) {
       log.error(
@@ -1289,7 +1423,7 @@ public class SessionSupervisorFacade {
           supervisorName,
           roomLabel,
           roomId);
-      return;
+      return false;
     }
     log.error(
         "Failed to remove supervisor {} from {} room {}; durable removal queued",
@@ -1301,6 +1435,7 @@ public class SessionSupervisorFacade {
         supervisorMatrixUserId,
         operatorMatrixUserIds.get(0),
         supervisor.getSession().getId());
+    return true;
   }
 
   /**
@@ -1386,12 +1521,6 @@ public class SessionSupervisorFacade {
         .anyMatch(ca -> ca.getAgencyId().equals(session.getAgencyId()));
   }
 
-  /**
-   * Get consultant from AuthenticatedUser.
-   *
-   * @param authenticatedUser the authenticated user
-   * @return the consultant
-   */
   private Consultant getConsultantFromAuthenticatedUser(
       de.caritas.cob.userservice.api.helper.AuthenticatedUser authenticatedUser) {
     return userAccountService.retrieveValidatedConsultant();

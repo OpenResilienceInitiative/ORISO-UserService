@@ -51,8 +51,13 @@ import org.springframework.lang.Nullable;
 @Getter
 @Setter
 @ToString
-@Filter(name = TenantFilter.NAME, condition = TenantFilter.CONDITION_WITH_LEGACY_ROWS_OF_TENANT_ONE)
-public class Session implements TenantAware, SessionRoom {
+@Filter(name = TenantFilter.NAME, condition = TenantFilter.SESSION_CONDITION)
+public class Session implements AskerOwned, SessionRoom {
+
+  @Override
+  public String ownerAskerId() {
+    return user == null ? null : user.getUserId();
+  }
 
   public enum RegistrationType {
     REGISTERED,
@@ -220,11 +225,39 @@ public class Session implements TenantAware, SessionRoom {
   private LocalDateTime updateDate;
 
   /**
-   * Set when the session's Beratungsstelle is deleted while its advice seeker keeps the account
-   * (ORISO-Admin#1524). The nightly deletion job purges the session and its Matrix room.
+   * Set when the session is to be deleted while its account stays: an overdue live chat of a guest
+   * who kept the account, or when the session's Beratungsstelle is deleted while its advice seeker
+   * keeps the account (ORISO-Admin#1524). The nightly deletion job purges the session and its
+   * Matrix room.
    */
   @Column(name = "delete_date", columnDefinition = "datetime")
   private LocalDateTime deleteDate;
+
+  /**
+   * ORISO-Frontend#2974 / ADR-049: when a deletion the advice seeker asked for is carried out.
+   * Until then the session sits read-only in the archive ({@link SessionStatus#IN_ARCHIVE}); the
+   * advice seeker can still undo it. Null when no such deletion is pending.
+   */
+  @Column(name = "deletion_due_at", columnDefinition = "datetime")
+  @Nullable
+  private LocalDateTime deletionDueAt;
+
+  /** Who asked for the pending deletion; null when none is pending. */
+  @Column(name = "deletion_requested_by", length = 16)
+  @Enumerated(EnumType.STRING)
+  @Nullable
+  private SessionDeletionRequester deletionRequestedBy;
+
+  /** The status an undo of the pending deletion restores; null when none is pending. */
+  @Column(name = "status_before_deletion", columnDefinition = "tinyint")
+  @JdbcTypeCode(SqlTypes.TINYINT)
+  @Nullable
+  private SessionStatus statusBeforeDeletion;
+
+  /** Whether a deletion is pending: the session waits read-only in the archive (ADR-049). */
+  public boolean isDeletionPending() {
+    return deletionDueAt != null;
+  }
 
   @Column(name = "tenant_id")
   private Long tenantId;
@@ -318,6 +351,17 @@ public class Session implements TenantAware, SessionRoom {
   @Column(name = "direct_invitation_conversation", nullable = false, updatable = false)
   @Builder.Default
   private boolean directInvitationConversation = false;
+
+  /**
+   * ORISO-UserService#1050: the conversation was registered anonymous-style (a live-chat guest, or
+   * a registered account that asked for a guest-style chat), so it may be offered by topic across
+   * counselling centres. Decided once when the conversation is created and never derived from the
+   * postcode afterwards: an ordinary registration stays with its centre whatever postcode it has.
+   */
+  @org.hibernate.annotations.ColumnDefault("false")
+  @Column(name = "anonymous_style", nullable = false, updatable = false)
+  @Builder.Default
+  private boolean anonymousStyle = false;
 
   /**
    * ORISO-Frontend#1315: when the advice seeker was told in her room that a supervisor of the

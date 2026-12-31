@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+  xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-3.2.xsd">
+  <changeSet id="20261217-circle-moderator-deadline-3032" author="oriso">
+    <preConditions onFail="MARK_RAN">
+      <tableExists tableName="matrix_call_binding"/>
+      <not>
+        <columnExists tableName="matrix_call_binding" columnName="moderator_deadline"/>
+      </not>
+    </preConditions>
+    <addColumn tableName="matrix_call_binding">
+      <column name="moderator_deadline" type="BIGINT"/>
+    </addColumn>
+    <rollback>
+      <dropColumn tableName="matrix_call_binding" columnName="moderator_deadline"/>
+    </rollback>
+  </changeSet>
+</databaseChangeLog>

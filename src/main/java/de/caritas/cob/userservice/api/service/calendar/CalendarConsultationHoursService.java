@@ -6,6 +6,7 @@ import de.caritas.cob.userservice.api.exception.httpresponses.BadRequestExceptio
 import de.caritas.cob.userservice.api.exception.httpresponses.ForbiddenException;
 import de.caritas.cob.userservice.api.helper.AuthenticatedUser;
 import de.caritas.cob.userservice.api.model.CalendarBookingSetting;
+import de.caritas.cob.userservice.api.model.CalendarConflict;
 import de.caritas.cob.userservice.api.model.CalendarConsultationHours;
 import de.caritas.cob.userservice.api.port.out.CalendarBookingSettingRepository;
 import de.caritas.cob.userservice.api.port.out.CalendarConsultationHoursRepository;
@@ -33,6 +34,7 @@ public class CalendarConsultationHoursService {
 
   static final int MAX_WINDOWS = 14;
   static final int MAX_NOTICE_DAYS = 30;
+  static final int MAX_CONFLICT_MINUTES = 60 * 24 * 60;
   static final Set<Integer> SLOT_MINUTES = Set.of(30, 60);
 
   private static final Pattern CLOCK = Pattern.compile("([01][0-9]|2[0-3]):[0-5][0-9]");
@@ -68,6 +70,13 @@ public class CalendarConsultationHoursService {
     var consultantId = caller.getUserId();
     var rows = rowsOf(request, consultantId);
     var setting = settingOf(request, consultantId);
+    var conflictMinutes = request.getConflictMinutes();
+    if (conflictMinutes != null
+        && (conflictMinutes < CalendarConflict.MIN_RESOLVE_WITHIN_MINUTES
+            || conflictMinutes > MAX_CONFLICT_MINUTES)) {
+      throw new BadRequestException(
+          "The time to resolve a conflict lies from 15 to 86400 minutes.");
+    }
     if (consultants.lockConsultant(consultantId).isEmpty()) {
       throw new ForbiddenException("Only a counsellor keeps Sprechstunden.");
     }
@@ -78,6 +87,12 @@ public class CalendarConsultationHoursService {
     stored.setAutoAccept(setting.isAutoAccept());
     stored.setNoticeDays(setting.getNoticeDays());
     stored.setSlotMinutes(setting.getSlotMinutes());
+    // #1000: unlike the booking settings, a conflict time left out keeps what is stored, so an
+    // app that does not know the field yet does not reset it.
+    if (conflictMinutes != null) {
+      stored.setConflictMinutes(conflictMinutes);
+    }
+    setting.setConflictMinutes(stored.getConflictMinutes());
     settings.save(stored);
     rows.sort(IN_ORDER);
     return toDto(rows, setting);
@@ -172,7 +187,8 @@ public class CalendarConsultationHoursService {
         .windows(windows)
         .autoAccept(setting.isAutoAccept())
         .noticeDays(setting.getNoticeDays())
-        .slotMinutes(setting.getSlotMinutes());
+        .slotMinutes(setting.getSlotMinutes())
+        .conflictMinutes(setting.getConflictMinutes());
   }
 
   private void requireConsultant() {

@@ -61,6 +61,16 @@ import org.springframework.test.util.ReflectionTestUtils;
 @ExtendWith(MockitoExtension.class)
 @MockitoSettings(strictness = Strictness.LENIENT)
 class FeedbackMessageEmailServiceTest {
+
+  private static final java.util.Map<OrisoEmailRenderer.Tone, String> FEEDBACK_SUBJECTS =
+      java.util.Map.of(
+          OrisoEmailRenderer.Tone.DE_FORMAL, "Neue Nachricht bei Träger Sieben",
+          OrisoEmailRenderer.Tone.DE_INFORMAL, "Neue Nachricht bei Träger Sieben",
+          OrisoEmailRenderer.Tone.EN, "New message at Träger Sieben",
+          OrisoEmailRenderer.Tone.FR, "Nouveau message chez Träger Sieben",
+          OrisoEmailRenderer.Tone.RU, "Новое сообщение в Träger Sieben",
+          OrisoEmailRenderer.Tone.TI, "ሓድሽ መልእኽቲ ኣብ Träger Sieben",
+          OrisoEmailRenderer.Tone.TR, "Träger Sieben bünyesinde yeni mesaj");
   private static final String ROOM = "!feedback:matrix.example";
   private static final String PRIMARY = "!primary:matrix.example";
   private static final String EVENT = "$feedback-event";
@@ -342,11 +352,11 @@ class FeedbackMessageEmailServiceTest {
     when(tenantTemplates.getTenantBaseUrl(tenant)).thenReturn("https://tenant.example.net");
     when(branding.resolveNotification(7L, "https://tenant.example.net"))
         .thenReturn(new EmailBranding("ORISO", null, EmailBrandingFixture.TEST_COLOUR, null, null));
-    when(emailBrand.valuesForResolvedBrand(
-            eq("https://tenant.example.net"), any(EmailBranding.class)))
+    when(emailBrand.valuesForTenantMail(
+            eq("https://tenant.example.net"), any(EmailBranding.class), eq(7L)))
         .thenReturn(
             new HashMap<>(
-                Map.of("platformName", "Community Hub", "offeringName", "Community Hub")));
+                Map.of("platformName", "Träger Sieben", "offeringName", "Community Hub")));
     when(renderer.render(eq("rueckmeldung"), any(), any()))
         .thenReturn(new OrisoEmailRenderer.RenderedEmail("New message", "<html/>", "Text"));
     ReflectionTestUtils.setField(service, "multitenancyEnabled", true);
@@ -379,13 +389,13 @@ class FeedbackMessageEmailServiceTest {
     when(branding.resolveNotification(7L, "https://tenant.example.net"))
         .thenReturn(
             new EmailBranding(
-                "PRIVATE_CENTRE_MARKER",
+                "Träger Sieben",
                 "https://tenant.example.net/tenant-logo.png",
                 "#112233",
                 null,
                 null));
-    when(emailBrand.valuesForResolvedBrand(
-            eq("https://tenant.example.net"), any(EmailBranding.class)))
+    when(emailBrand.valuesForTenantMail(
+            eq("https://tenant.example.net"), any(EmailBranding.class), eq(7L)))
         .thenAnswer(invocation -> colouredBrand(invocation.getArgument(1)));
     var tested =
         new FeedbackMessageEmailService(
@@ -439,12 +449,9 @@ class FeedbackMessageEmailServiceTest {
         String plain = parts.getBodyPart(0).getContent().toString();
         String html = parts.getBodyPart(1).getContent().toString();
         String all = mime.getSubject() + plain + html;
-        assertThat(mime.getSubject())
-            .isEqualTo(
-                new OrisoEmailRenderer(true)
-                    .subjectOf("rueckmeldung", tone)
-                    .replace("{{platformName}}", "Community Hub"))
-            .contains("Community Hub");
+        // Frank, 11 Dec/12 Dec (ORISO-Frontend#2926, decision B): the Träger's name, with "bei" and
+        // its equivalents. Literal, so a catalogue regression fails here (review on #1934).
+        assertThat(mime.getSubject()).isEqualTo(FEEDBACK_SUBJECTS.get(tone));
         assertThat(html).contains(new OrisoEmailRenderer(true).preheaderOf("rueckmeldung", tone));
         assertThat(all)
             .contains("https://tenant.example.net/tenant-logo.png")
@@ -457,7 +464,6 @@ class FeedbackMessageEmailServiceTest {
                 "PRIVATE_RECIPIENT_MARKER",
                 "PRIVATE_PERSON_MARKER",
                 "PRIVATE_CASE_MARKER",
-                "PRIVATE_CENTRE_MARKER",
                 "{{caseReference}}",
                 "{{requestReceivedAt}}",
                 "{{");
@@ -585,6 +591,7 @@ class FeedbackMessageEmailServiceTest {
   /** What the real brand values do: the resolved brand colour reaches the template values. */
   private static Map<String, String> colouredBrand(EmailBranding resolved) {
     var values = neutralBrand();
+    values.put("platformName", resolved.brandName());
     values.put("primaryColor", resolved.accentColor());
     values.put("accentColor", resolved.accentColor());
     return values;

@@ -12,6 +12,7 @@ import de.caritas.cob.userservice.api.helper.AuthenticatedUser;
 import de.caritas.cob.userservice.api.model.Consultant;
 import de.caritas.cob.userservice.api.model.MatrixCallBinding;
 import de.caritas.cob.userservice.api.model.MatrixCallDevice;
+import de.caritas.cob.userservice.api.model.User;
 import de.caritas.cob.userservice.api.port.out.ConsultantRepository;
 import de.caritas.cob.userservice.api.port.out.MatrixCallBindingRepository;
 import de.caritas.cob.userservice.api.port.out.MatrixCallObservationEndRepository;
@@ -34,6 +35,7 @@ class MatrixCallStateServiceTest {
   private static final String ASKER = "@asker:example";
   private static final String COLLEAGUE = "@colleague:example";
   private static final long TENANT = 7L;
+  private static final long OTHER_TENANT = 8L;
   private static final long SESSION = 16L;
 
   private final MatrixCallBindingRepository bindings = mock(MatrixCallBindingRepository.class);
@@ -61,7 +63,8 @@ class MatrixCallStateServiceTest {
             callGuests,
             observations,
             new SessionCallRevival(consultants, ends),
-            new RecordingTransactionManager());
+            new RecordingTransactionManager(),
+            mock(MatrixCallLifecycleService.class));
     when(conversations.resolve(SOURCE))
         .thenReturn(Optional.of(new MatrixCallConversation(SOURCE, TENANT, SESSION, null)));
     var counsellor = new Consultant();
@@ -87,7 +90,9 @@ class MatrixCallStateServiceTest {
                     2L,
                     null,
                     5,
-                    List.of(ASKER))));
+                    List.of(ASKER),
+                    null,
+                    null)));
     when(matrix.getCallRoomMembers(SOURCE))
         .thenReturn(Optional.of(List.of(COUNSELLOR, ASKER, COLLEAGUE)));
     when(callGuests.grantsGuestAuthority(any())).thenReturn(false);
@@ -165,6 +170,45 @@ class MatrixCallStateServiceTest {
     assertThat(service.read(counsellor(), SOURCE, "call"))
         .map(MatrixCallStateService.CallState::state)
         .hasValue("running");
+  }
+
+  /** ORISO-Frontend#3066: the conversation is with this Träger, the account with another one. */
+  @Test
+  void theAdviceSeekerRegisteredWithAnotherTenantReadsTheirCall() {
+    var asker = userOfAnotherTenant("asker-id", ASKER);
+    when(users.findSeekerOfSession(SESSION)).thenReturn(Optional.of(asker));
+
+    assertThat(service.read(actorOfAnotherTenant("asker-id"), SOURCE, "call"))
+        .map(MatrixCallStateService.CallState::state)
+        .hasValue("running");
+  }
+
+  @Test
+  void somebodyElseOfThatOtherTenantDoesNotReadTheCall() {
+    var asker = userOfAnotherTenant("asker-id", ASKER);
+    when(users.findSeekerOfSession(SESSION)).thenReturn(Optional.of(asker));
+    // Even their Matrix account in the room does not make the conversation theirs.
+    String stranger = "@stranger:example";
+    userOfAnotherTenant("stranger-id", stranger);
+    when(matrix.getCallRoomMembers(SOURCE)).thenReturn(Optional.of(List.of(ASKER, stranger)));
+
+    assertThat(service.read(actorOfAnotherTenant("stranger-id"), SOURCE, "call")).isEmpty();
+  }
+
+  private User userOfAnotherTenant(String userId, String matrixId) {
+    var user = new User(userId, null, userId, userId + "@example.org", false);
+    user.setTenantId(OTHER_TENANT);
+    user.setMatrixUserId(matrixId);
+    when(users.findByUserIdAndDeleteDateIsNull(userId)).thenReturn(Optional.of(user));
+    return user;
+  }
+
+  private static AuthenticatedUser actorOfAnotherTenant(String userId) {
+    var actor = new AuthenticatedUser();
+    actor.setUserId(userId);
+    actor.setTenantId(OTHER_TENANT);
+    actor.setRoles(Set.of("user"));
+    return actor;
   }
 
   private void assertEnded(String why, Consumer<MatrixCallBinding> end) {

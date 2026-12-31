@@ -256,13 +256,74 @@ class AssignEnquiryFacadeTest {
     USER_WITH_MATRIX_ID.setUsername("asker");
     when(sessionRoomGateway.createUser(eq("asker"), anyString(), eq("asker")))
         .thenThrow(new MatrixCreateUserException("User ID already taken"));
+    // The homeserver confirms an active account under the id; only then may the probe bind it.
+    when(sessionRoomGateway.isUsableAccount("@asker:matrix.example.com")).thenReturn(true);
     when(sessionRoomGateway.loginAsUser("@asker:matrix.example.com")).thenReturn(MATRIX_TOKEN);
+    when(sessionRoomGateway.updateUserDisplayName("@asker:matrix.example.com", "asker"))
+        .thenReturn(true);
 
     assignEnquiryFacade.assignRegisteredEnquiry(SESSION_WITHOUT_CONSULTANT, CONSULTANT_WITH_AGENCY);
 
     verify(userRepository).save(USER_WITH_MATRIX_ID);
     assertEquals("@asker:matrix.example.com", USER_WITH_MATRIX_ID.getMatrixUserId());
     verify(sessionRoomGateway, times(1)).createUser(eq("asker"), anyString(), eq("asker"));
+    // ORISO-UserService#1203: the account found by localpart may still show an earlier holder's
+    // name, so it is renamed before it is attached.
+    verify(sessionRoomGateway).updateUserDisplayName("@asker:matrix.example.com", "asker");
+  }
+
+  @Test
+  void assignEnquiry_Should_NotAdoptAnExistingMatrixAccount_WhoseNameCannotBeSet()
+      throws MatrixCreateUserException {
+    TenantContext.setCurrentTenant(CURRENT_TENANT_ID);
+    USER_WITH_MATRIX_ID.setMatrixUserId(null);
+    USER_WITH_MATRIX_ID.setUsername("asker");
+    when(sessionRoomGateway.createUser(eq("asker"), anyString(), eq("asker")))
+        .thenThrow(new MatrixCreateUserException("User ID already taken"));
+    when(sessionRoomGateway.isUsableAccount("@asker:matrix.example.com")).thenReturn(true);
+    when(sessionRoomGateway.loginAsUser("@asker:matrix.example.com")).thenReturn(MATRIX_TOKEN);
+    when(sessionRoomGateway.updateUserDisplayName("@asker:matrix.example.com", "asker"))
+        .thenReturn(false);
+
+    // Fails closed: the assignment does not proceed without a usable account for the asker.
+    org.assertj.core.api.Assertions.assertThatThrownBy(
+            () ->
+                assignEnquiryFacade.assignRegisteredEnquiry(
+                    SESSION_WITHOUT_CONSULTANT, CONSULTANT_WITH_AGENCY))
+        .isInstanceOf(
+            de.caritas.cob.userservice.api.exception.httpresponses.InternalServerErrorException
+                .class);
+
+    assertThat(USER_WITH_MATRIX_ID.getMatrixUserId()).isNull();
+    verify(userRepository, never()).save(USER_WITH_MATRIX_ID);
+  }
+
+  @Test
+  void assignEnquiry_Should_LeaveAnExistingMatrixAccountAlone_ThatAnotherPersonHolds()
+      throws MatrixCreateUserException {
+    TenantContext.setCurrentTenant(CURRENT_TENANT_ID);
+    USER_WITH_MATRIX_ID.setMatrixUserId(null);
+    USER_WITH_MATRIX_ID.setUsername("asker");
+    when(sessionRoomGateway.createUser(eq("asker"), anyString(), eq("asker")))
+        .thenThrow(new MatrixCreateUserException("User ID already taken"));
+    when(sessionRoomGateway.isUsableAccount("@asker:matrix.example.com")).thenReturn(true);
+    when(sessionRoomGateway.loginAsUser("@asker:matrix.example.com")).thenReturn(MATRIX_TOKEN);
+    // Only a lookup across every Träger finds the holder; the asker's own row does not count.
+    when(userRepository.existsByMatrixUserIdAndUserIdNot(
+            "@asker:matrix.example.com", USER_WITH_MATRIX_ID.getUserId()))
+        .thenAnswer(lookup -> TenantContext.isTechnicalOrSuperAdminContext());
+
+    org.assertj.core.api.Assertions.assertThatThrownBy(
+            () ->
+                assignEnquiryFacade.assignRegisteredEnquiry(
+                    SESSION_WITHOUT_CONSULTANT, CONSULTANT_WITH_AGENCY))
+        .isInstanceOf(
+            de.caritas.cob.userservice.api.exception.httpresponses.InternalServerErrorException
+                .class);
+
+    assertThat(USER_WITH_MATRIX_ID.getMatrixUserId()).isNull();
+    verify(sessionRoomGateway, never()).updateUserDisplayName(anyString(), anyString());
+    assertThat(TenantContext.getCurrentTenant()).isEqualTo(CURRENT_TENANT_ID);
   }
 
   @Test
@@ -276,17 +337,79 @@ class AssignEnquiryFacadeTest {
     // change the MXID.
     TenantContext.setCurrentTenant(CURRENT_TENANT_ID);
     when(sessionRoomGateway.userIdFor("probeuser")).thenReturn("@probeuser:test.example.org");
+    when(sessionRoomGateway.isUsableAccount("@probeuser:test.example.org")).thenReturn(true);
     USER_WITH_MATRIX_ID.setMatrixUserId(null);
     USER_WITH_MATRIX_ID.setUsername("probeuser");
     // Force the create path to fail so the MXID-construction fallback branch runs.
     when(sessionRoomGateway.createUser(eq("probeuser"), anyString(), eq("probeuser")))
         .thenThrow(new MatrixCreateUserException("User ID already taken"));
+    when(sessionRoomGateway.updateUserDisplayName("@probeuser:test.example.org", "probeuser"))
+        .thenReturn(true);
 
     assignEnquiryFacade.assignRegisteredEnquiry(SESSION_WITHOUT_CONSULTANT, CONSULTANT_WITH_AGENCY);
 
     // The constructed candidate MXID must use the configured server name verbatim.
     assertThat(USER_WITH_MATRIX_ID.getMatrixUserId()).isEqualTo("@probeuser:test.example.org");
     verify(sessionRoomGateway, atLeastOnce()).loginAsUser("@probeuser:test.example.org");
+  }
+
+  @Test
+  void assignEnquiry_Should_NotProbeIntoADeactivatedAccount_When_CreationFailedForAnotherReason()
+      throws MatrixCreateUserException {
+    // A timeout or 502 says nothing about the account; the login probe answers for a deactivated
+    // (maybe erased) account too.
+    TenantContext.setCurrentTenant(CURRENT_TENANT_ID);
+    USER_WITH_MATRIX_ID.setMatrixUserId(null);
+    USER_WITH_MATRIX_ID.setUsername("probeuser");
+    when(sessionRoomGateway.userIdFor("probeuser")).thenReturn("@probeuser:test.example.org");
+    when(sessionRoomGateway.isUsableAccount("@probeuser:test.example.org")).thenReturn(false);
+    when(sessionRoomGateway.createUser(eq("probeuser"), anyString(), eq("probeuser")))
+        .thenThrow(new MatrixCreateUserException("Could not create user: 502"));
+
+    org.junit.jupiter.api.Assertions.assertThrows(
+        de.caritas.cob.userservice.api.exception.httpresponses.InternalServerErrorException.class,
+        () ->
+            assignEnquiryFacade.assignRegisteredEnquiry(
+                SESSION_WITHOUT_CONSULTANT, CONSULTANT_WITH_AGENCY));
+
+    assertThat(USER_WITH_MATRIX_ID.getMatrixUserId()).isNull();
+    verify(sessionRoomGateway, never()).loginAsUser("@probeuser:test.example.org");
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(booleans = {true, false})
+  void assignEnquiry_Should_NotBindAnErasedChatAccount_When_ItsLocalpartIsTheUsername(
+      boolean confirmedErased) throws MatrixCreateUserException {
+    // Frank's decision (21 Dec 2026): an erased account is never handed to a new person, and the
+    // admin login-as-user probe would succeed for it even though it is deactivated.
+    TenantContext.setCurrentTenant(CURRENT_TENANT_ID);
+    USER_WITH_MATRIX_ID.setMatrixUserId(null);
+    USER_WITH_MATRIX_ID.setUsername("probeuser");
+    org.mockito.Mockito.lenient()
+        .when(sessionRoomGateway.userIdFor("probeuser"))
+        .thenReturn("@probeuser:test.example.org");
+    // Even an account the usable-account check would let through: the refusal stops first.
+    org.mockito.Mockito.lenient().when(sessionRoomGateway.isUsableAccount(any())).thenReturn(true);
+    // Also when the homeserver could not say whether it was erased: the account is deactivated.
+    when(sessionRoomGateway.createUser(eq("probeuser"), anyString(), eq("probeuser")))
+        .thenThrow(
+            confirmedErased
+                ? new de.caritas.cob.userservice.api.exception.matrix.MatrixErasedAccountException(
+                    "erased")
+                : new de.caritas.cob.userservice.api.exception.matrix
+                    .MatrixAccountNotReactivatedException("erased status unknown"));
+
+    // The assignment fails as for any asker without a chat account, rather than binding the
+    // erased one.
+    org.junit.jupiter.api.Assertions.assertThrows(
+        de.caritas.cob.userservice.api.exception.httpresponses.InternalServerErrorException.class,
+        () ->
+            assignEnquiryFacade.assignRegisteredEnquiry(
+                SESSION_WITHOUT_CONSULTANT, CONSULTANT_WITH_AGENCY));
+
+    assertThat(USER_WITH_MATRIX_ID.getMatrixUserId()).isNull();
+    verify(sessionRoomGateway, never()).isUsableAccount(any());
+    verify(sessionRoomGateway, never()).loginAsUser("@probeuser:test.example.org");
   }
 
   @Test

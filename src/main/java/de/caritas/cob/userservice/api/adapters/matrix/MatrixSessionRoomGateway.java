@@ -52,6 +52,11 @@ public class MatrixSessionRoomGateway implements SessionRoomGateway {
   }
 
   @Override
+  public boolean updateUserDisplayName(String matrixUserId, String displayName) {
+    return matrixSynapseService.updateUserDisplayName(matrixUserId, displayName);
+  }
+
+  @Override
   public void inviteUser(String roomId, String userId, String accessToken)
       throws MatrixInviteUserException {
     matrixSynapseService.inviteUserToRoom(roomId, userId, accessToken);
@@ -109,12 +114,17 @@ public class MatrixSessionRoomGateway implements SessionRoomGateway {
   }
 
   @Override
+  public boolean isUsableAccount(String matrixUserId) {
+    return matrixSynapseService.isUsableAccount(matrixUserId);
+  }
+
+  @Override
   public String userIdFor(String localpart) {
     return "@" + encodeLocalpart(localpart) + ":" + matrixConfig.getServerName();
   }
 
   /** Maps application usernames using the Matrix UTF-8 escaping convention. */
-  private static String encodeLocalpart(String username) {
+  static String encodeLocalpart(String username) {
     var result = new StringBuilder();
     for (byte value : username.getBytes(StandardCharsets.UTF_8)) {
       int character = Byte.toUnsignedInt(value);

@@ -124,6 +124,7 @@ public class DeletedAskerSessionService {
                   .deletedAt(LocalDateTime.now(ZoneOffset.UTC))
                   .build());
         });
+    endDeletionNotice(placeholder);
     // The counsellor archived the chat while its deletion was still pending: no timeline entry.
     if (alreadyArchived.get()) {
       return;
@@ -143,6 +144,17 @@ public class DeletedAskerSessionService {
                 actionPath(placeholder.formerSessionId()),
                 null,
                 placeholder.tenantId()));
+  }
+
+  /** ORISO-Frontend#3064: "you can still read it until …" is over. In a transaction of its own. */
+  private void endDeletionNotice(Placeholder placeholder) {
+    try {
+      eventNotificationService.removeDeletionScheduledNotification(
+          placeholder.consultantId(), placeholder.formerSessionId());
+    } catch (RuntimeException ex) {
+      log.warn(
+          "Could not remove the deletion notice of session {}", placeholder.formerSessionId(), ex);
+    }
   }
 
   /** Where the counsellor sees the deletion notice and can archive the placeholder. */

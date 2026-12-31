@@ -5,13 +5,13 @@ import de.caritas.cob.userservice.api.model.User;
 import de.caritas.cob.userservice.api.port.out.CaseHandoverRequestRepository;
 import de.caritas.cob.userservice.api.port.out.SessionDataRepository;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
-import de.caritas.cob.userservice.api.port.out.SessionSupervisorRepository;
 import de.caritas.cob.userservice.api.port.out.SessionTopicRepository;
 import de.caritas.cob.userservice.api.port.out.TeamDiscussionRepository;
 import de.caritas.cob.userservice.api.service.lifecycle.LifecycleEventPublisher;
 import de.caritas.cob.userservice.api.service.lifecycle.LifecycleEventPublisher.DeletedSession;
 import de.caritas.cob.userservice.api.service.session.DeletedAskerSessionService;
 import de.caritas.cob.userservice.api.workflow.delete.model.AskerDeletionWorkflowDTO;
+import de.caritas.cob.userservice.api.workflow.delete.service.SupervisionRoomPurge;
 import de.caritas.cob.userservice.api.workflow.delete.service.TeamDiscussionPurgeService;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
@@ -29,7 +29,7 @@ public class DeleteAskerRoomsAndSessionsAction extends DeleteRoomsAndSessionActi
       SessionRepository sessionRepository,
       SessionDataRepository sessionDataRepository,
       CaseHandoverRequestRepository caseHandoverRequestRepository,
-      SessionSupervisorRepository sessionSupervisorRepository,
+      SupervisionRoomPurge supervisionRoomPurge,
       SessionTopicRepository sessionTopicRepository,
       TeamDiscussionRepository teamDiscussionRepository,
       TeamDiscussionPurgeService teamDiscussionPurgeService,
@@ -40,7 +40,7 @@ public class DeleteAskerRoomsAndSessionsAction extends DeleteRoomsAndSessionActi
         sessionRepository,
         sessionDataRepository,
         caseHandoverRequestRepository,
-        sessionSupervisorRepository,
+        supervisionRoomPurge,
         sessionTopicRepository,
         teamDiscussionRepository,
         teamDiscussionPurgeService,
@@ -57,20 +57,21 @@ public class DeleteAskerRoomsAndSessionsAction extends DeleteRoomsAndSessionActi
    */
   @Override
   public void execute(AskerDeletionWorkflowDTO actionTarget) {
-    this.sessionRepository
-        .findByUser(actionTarget.getUser())
-        .forEach(
-            session -> {
-              // ORISO-Frontend#1159: capture what the counsellor's placeholder needs while the
-              // session still exists, and record it only if the session really was deleted.
-              var placeholder = DeletedAskerSessionService.Placeholder.of(session);
-              // ADR-034: likewise the ids add-ons need, announced as session.deleted once gone.
-              var deletedSession = DeletedSession.of(session);
-              if (performSessionDeletion(session, actionTarget.getDeletionWorkflowErrors())) {
-                placeholder.ifPresent(this::recordPlaceholder);
-                lifecycleEventPublisher.sessionDeleted(deletedSession);
-              }
-            });
+    for (var session : this.sessionRepository.findByUser(actionTarget.getUser())) {
+      if (!actionTarget.getRunStillOwned().getAsBoolean()) {
+        // Another run took over and finds the remaining sessions itself.
+        return;
+      }
+      // ORISO-Frontend#1159: capture what the counsellor's placeholder needs while the
+      // session still exists, and record it only if the session really was deleted.
+      var placeholder = DeletedAskerSessionService.Placeholder.of(session);
+      // ADR-034: likewise the ids add-ons need, announced as session.deleted once gone.
+      var deletedSession = DeletedSession.of(session);
+      if (performSessionDeletion(session, actionTarget.getDeletionWorkflowErrors())) {
+        placeholder.ifPresent(this::recordPlaceholder);
+        lifecycleEventPublisher.sessionDeleted(deletedSession);
+      }
+    }
   }
 
   private void recordPlaceholder(DeletedAskerSessionService.Placeholder placeholder) {

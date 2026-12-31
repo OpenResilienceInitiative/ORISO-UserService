@@ -110,6 +110,21 @@ class ConsultantTenantChangeAuthorizationIT {
     verifyNoInteractions(consultantAdminFacade);
   }
 
+  /** An id the old UUID constraint did not match must not reach the /useradmin/** catch-all. */
+  @Test
+  void aUserAdminCannotSidestepTheRuleWithAnotherSpellingOfTheId() throws Exception {
+    for (var id : List.of(CONSULTANT_ID.toUpperCase(java.util.Locale.ROOT), "not-a-uuid")) {
+      for (var prefix : List.of("", "/service")) {
+        mvc.perform(
+                request(prefix + "/useradmin/consultants/" + id + "/tenant")
+                    .with(jwt().authorities(new SimpleGrantedAuthority(USER_ADMIN))))
+            .andExpect(status().isForbidden());
+      }
+    }
+
+    verifyNoInteractions(consultantAdminFacade);
+  }
+
   @Test
   void aRequestWithoutTokenIsUnauthorized() throws Exception {
     mvc.perform(request(ENDPOINT)).andExpect(status().isUnauthorized());

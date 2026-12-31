@@ -10,10 +10,12 @@ import de.caritas.cob.userservice.api.model.Chat;
 import de.caritas.cob.userservice.api.model.Consultant;
 import de.caritas.cob.userservice.api.model.ConversationType;
 import de.caritas.cob.userservice.api.port.out.ChatRepository;
+import de.caritas.cob.userservice.api.service.archive.CircleDeletionGuard;
 import de.caritas.cob.userservice.api.service.matrix.GroupChatMembershipService;
 import java.time.LocalDateTime;
 import java.util.Objects;
 import java.util.function.Function;
+import java.util.function.Supplier;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -39,42 +41,53 @@ public class RecurringGroupStopCoordinator {
   }
 
   public void stop(Chat observed, Consultant consultant, LocalDateTime staleCutoff) {
-    stop(observed, consultant, staleCutoff, null);
+    stop(observed, consultant, staleCutoff, null, null);
   }
 
   public void stopAfterLastLeave(Chat observed, String leavingMatrixUserId) {
-    stop(observed, null, null, leavingMatrixUserId);
+    stop(observed, null, null, leavingMatrixUserId, null);
+  }
+
+  /** Lock the binding before the conversation. Finalize both in the same transaction. */
+  public void stopWithCall(Chat observed, Consultant consultant, Supplier<Runnable> lockCall) {
+    stop(observed, consultant, null, null, Objects.requireNonNull(lockCall));
   }
 
   private void stop(
-      Chat observed, Consultant consultant, LocalDateTime staleCutoff, String lastLeaver) {
+      Chat observed,
+      Consultant consultant,
+      LocalDateTime staleCutoff,
+      String lastLeaver,
+      Supplier<Runnable> lockCall) {
     var tx = new TransactionTemplate(transactions);
     tx.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
     var prepared =
-        tx.execute(
-            status -> {
-              cleanup.lockOwner(observed.getChatOwner());
-              var locked =
-                  chats
-                      .findByIdForUpdate(observed.getId())
-                      .orElseThrow(() -> new ConflictException("Group no longer exists"));
-              validate(observed, locked, consultant, staleCutoff);
-              if (lastLeaver != null && members.hasRemainingHumanMembers(locked, lastLeaver))
-                return null;
-              reCreator.prepareLockedNextRoom(locked);
-              return snapshot(locked);
-            });
+        lockCall != null && !applies(observed)
+            ? snapshot(observed)
+            : tx.execute(
+                status -> {
+                  if (lockCall != null) lockCall.get();
+                  var locked = lockCurrent(observed);
+                  validate(observed, locked, consultant, staleCutoff);
+                  if (lastLeaver != null && members.hasRemainingHumanMembers(locked, lastLeaver))
+                    return null;
+                  reCreator.prepareLockedNextRoom(locked);
+                  return snapshot(locked);
+                });
     if (prepared == null) return;
     tx.executeWithoutResult(
         status -> {
-          cleanup.lockOwner(observed.getChatOwner());
-          var locked =
-              chats
-                  .findByIdForUpdate(observed.getId())
-                  .orElseThrow(() -> new ConflictException("Group no longer exists"));
+          Runnable finish = lockCall == null ? null : lockCall.get();
+          var locked = lockCurrent(observed);
           if (!Objects.equals(prepared, snapshot(locked)))
             throw new ConflictException("Group changed before stopping");
-          validate(observed, locked, consultant, staleCutoff);
+          if (finish != null) {
+            if (!locked.isActive()) throw new ConflictException("Inactive circle");
+            permissions.requireCanModerate(locked, consultant);
+            finish.run();
+          } else {
+            validate(observed, locked, consultant, staleCutoff);
+          }
           if (lastLeaver != null && members.hasRemainingHumanMembers(locked, lastLeaver)) return;
           actions
               .buildContainerForType(Chat.class)
@@ -83,17 +96,16 @@ public class RecurringGroupStopCoordinator {
         });
   }
 
-  /** Serialize a leave against preparation and finalization, checking the observed occurrence. */
+  /**
+   * Serialize work on a running circle, recurring or not, against its stop and its deletion,
+   * checking the observed occurrence.
+   */
   public <T> T withLockedOccurrence(Chat observed, Function<Chat, T> work) {
     var tx = new TransactionTemplate(transactions);
     tx.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
     return tx.execute(
         status -> {
-          cleanup.lockOwner(observed.getChatOwner());
-          var locked =
-              chats
-                  .findByIdForUpdate(observed.getId())
-                  .orElseThrow(() -> new ConflictException("Group no longer exists"));
+          var locked = lockCurrent(observed);
           if (!locked.isActive())
             throw new ConflictException(
                 "Group is not running", HttpStatusExceptionReason.GROUP_CHAT_NOT_STARTED);
@@ -101,6 +113,16 @@ public class RecurringGroupStopCoordinator {
             throw new ConflictException("Group changed before leaving");
           return work.apply(locked);
         });
+  }
+
+  /**
+   * A leave of a circle that does not repeat: locked like the deletion, and refused once the circle
+   * waits for its deletion date (#2019).
+   */
+  public <T> T withLockedCircle(Chat observed, Function<Chat, T> work) {
+    var tx = new TransactionTemplate(transactions);
+    tx.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+    return tx.execute(status -> work.apply(cleanup.lockUndeleted(observed)));
   }
 
   private void validate(
@@ -145,5 +167,16 @@ public class RecurringGroupStopCoordinator {
         chat.getRepeatCount(),
         chat.getChatInterval(),
         chat.isActive());
+  }
+
+  /** Runs in a new persistence context, so the locking read returns the latest committed circle. */
+  private Chat lockCurrent(Chat observed) {
+    cleanup.lockOwner(observed.getChatOwner());
+    var locked =
+        chats
+            .findByIdForUpdate(observed.getId())
+            .orElseThrow(() -> new ConflictException("Group no longer exists"));
+    CircleDeletionGuard.requireNotDeleted(locked);
+    return locked;
   }
 }

@@ -22,11 +22,12 @@ public final class AskerIdentityPolicy {
       TenantService tenants, Long tenantId, ConversationType type) {
     Settings settings = currentSettings(tenants, tenantId);
     if (Boolean.FALSE.equals(settings.getFeatureDisplayNameEditable())) return false;
+    // ADR-041: a live-chat guest uses the generated name unless typing is explicitly enabled.
     return switch (type) {
       case AGENCY_COUNSELLING ->
           !Boolean.FALSE.equals(settings.getFeatureDisplayNameEditableAgencyCounsellingEnabled());
       case LIVE_CHAT ->
-          !Boolean.FALSE.equals(settings.getFeatureDisplayNameEditableLiveChatEnabled());
+          Boolean.TRUE.equals(settings.getFeatureDisplayNameEditableLiveChatEnabled());
       case SELF_HELP ->
           !Boolean.FALSE.equals(settings.getFeatureDisplayNameEditableSelfHelpEnabled());
       case INTERNAL_GROUP -> false;

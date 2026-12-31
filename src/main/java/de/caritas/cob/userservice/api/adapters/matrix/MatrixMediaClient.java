@@ -35,15 +35,15 @@ public class MatrixMediaClient {
 
   private final MatrixConfig matrixConfig;
   private final RestTemplate restTemplate;
+  private final MatrixUploadIntake uploadIntake;
 
   public Map<String, Object> uploadFile(MultipartFile file, String roomId, String accessToken) {
     String fileName = file.getOriginalFilename() != null ? file.getOriginalFilename() : "file";
     String contentType = file.getContentType();
+    byte[] clean = uploadIntake.readClean(file);
 
     try {
       String url = matrixConfig.getApiUrl(ENDPOINT_MEDIA_UPLOAD);
-
-      log.info("📤 Uploading file to Matrix: {} ({}bytes)", fileName, file.getSize());
 
       HttpHeaders headers = new HttpHeaders();
       headers.set("Authorization", "Bearer " + accessToken);
@@ -52,7 +52,7 @@ public class MatrixMediaClient {
               ? MediaType.parseMediaType(contentType)
               : MediaType.APPLICATION_OCTET_STREAM);
 
-      HttpEntity<byte[]> requestEntity = new HttpEntity<>(file.getBytes(), headers);
+      HttpEntity<byte[]> requestEntity = new HttpEntity<>(clean, headers);
 
       @SuppressWarnings("rawtypes")
       ResponseEntity<Map> response = restTemplate.postForEntity(url, requestEntity, Map.class);
@@ -62,9 +62,8 @@ public class MatrixMediaClient {
       }
 
       String contentUri = (String) response.getBody().get("content_uri");
-      log.info("✅ File uploaded successfully: {}", contentUri);
 
-      sendFileMessage(roomId, fileName, contentUri, contentType, file.getSize(), accessToken);
+      sendFileMessage(roomId, fileName, contentUri, contentType, clean.length, accessToken);
 
       return Map.of(
           "success",
@@ -74,11 +73,10 @@ public class MatrixMediaClient {
           "file_name",
           fileName,
           "file_size",
-          file.getSize());
+          (long) clean.length);
 
     } catch (Exception e) {
-      log.error("❌ Failed to upload file to Matrix", e);
-      throw new RuntimeException("Failed to upload file: " + e.getMessage(), e);
+      throw new RuntimeException("Failed to upload file", e);
     }
   }
 
@@ -161,17 +159,12 @@ public class MatrixMediaClient {
           MatrixUrlBuilder.buildUrl(
               matrixConfig, ENDPOINT_SEND_MESSAGE, Map.of("roomId", roomId, "txnId", txnId));
 
-      log.info("📨 Sending file message to Matrix room: {} (type: {})", roomId, msgtype);
-
       @SuppressWarnings("rawtypes")
       var response = restTemplate.exchange(url, HttpMethod.PUT, request, Map.class);
 
       log.info("✅ File message sent successfully");
     } catch (Exception ex) {
-      log.error(
-          "Matrix Error: Could not send file message to room ({}). Reason: {}",
-          roomId,
-          ex.getMessage());
+      log.error("Matrix file message delivery failed ({})", ex.getClass().getSimpleName());
     }
   }
 

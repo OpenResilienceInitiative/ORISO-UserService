@@ -253,6 +253,10 @@ public class SecurityConfig {
                 .permitAll()
                 .requestMatchers(HttpMethod.POST, "/users/identity-suggestions")
                 .permitAll()
+                // ORISO-Helm#99: a live-chat visitor has no account yet when they solve it.
+                .requestMatchers(
+                    HttpMethod.GET, "/users/altcha/challenge", "/service/users/altcha/challenge")
+                .permitAll()
                 // This cluster-internal endpoint authenticates with its own dedicated shared
                 // secret because the MatrixRTC gateway is not a Keycloak user. The controller
                 // rejects a missing or invalid secret in constant time.
@@ -290,6 +294,13 @@ public class SecurityConfig {
                     "/service/users/password-reset/request",
                     "/users/password-reset/confirm",
                     "/service/users/password-reset/confirm")
+                .permitAll()
+                // ORISO-Frontend#3064: a deleted account cannot log in; user name and password are
+                // the credential and AccountRestoreService checks them.
+                .requestMatchers(
+                    HttpMethod.POST,
+                    "/users/account/deletion/restore",
+                    "/service/users/account/deletion/restore")
                 .permitAll()
                 .requestMatchers(
                     HttpMethod.POST,
@@ -344,6 +355,11 @@ public class SecurityConfig {
                 .requestMatchers(
                     HttpMethod.GET, "/service/conversations/anonymous/{sessionId:[0-9]+}")
                 .hasAnyAuthority(ANONYMOUS_DEFAULT, USER_DEFAULT)
+                // ADR-049 D1: the read windows the delete dialog names. Live chat guests keep the
+                // ADR-044 clean-up and never reach this deletion.
+                .requestMatchers(
+                    HttpMethod.GET, "/users/deletion-windows", "/service/users/deletion-windows")
+                .hasAnyAuthority(USER_DEFAULT, CONSULTANT_DEFAULT)
                 .requestMatchers("/users/data")
                 .access(
                     statisticsReaderOr(
@@ -374,6 +390,11 @@ public class SecurityConfig {
                 .requestMatchers(
                     HttpMethod.GET, "/users/addon-context", "/users/addon-context/client-profile")
                 .hasAuthority(TECHNICAL_DEFAULT)
+                // ORISO-Frontend#2730: ahead of the shared chat matcher below; ownership is checked
+                // in
+                // the service.
+                .requestMatchers(HttpMethod.DELETE, "/users/chat/{chatId:[0-9]+}")
+                .hasAuthority(UPDATE_CHAT)
                 .requestMatchers(
                     "/users/email",
                     "/users/drafts",
@@ -456,6 +477,19 @@ public class SecurityConfig {
                 .requestMatchers(
                     "/users/temporary-account/keep", "/service/users/temporary-account/keep")
                 .access(this::isUnprivilegedLiveChatUser)
+                // ORISO-Frontend #2976: the caller's own consent to the AI image check per room.
+                // Anyone who can post a picture in a room: live-chat guests, advice seekers and
+                // counsellors. The service only ever reads or writes the caller's own row; the
+                // active
+                // consents of a room are answered to its members only.
+                .requestMatchers(
+                    "/users/media-ai-consent",
+                    "/users/media-ai-consent/room",
+                    "/users/media-ai-consent/picture",
+                    "/service/users/media-ai-consent",
+                    "/service/users/media-ai-consent/room",
+                    "/service/users/media-ai-consent/picture")
+                .hasAnyAuthority(ANONYMOUS_DEFAULT, USER_DEFAULT, CONSULTANT_DEFAULT)
                 // The caller's own direct-link temporary account (#1476).
                 .requestMatchers(
                     "/users/temporary-account",
@@ -539,6 +573,8 @@ public class SecurityConfig {
                     "/users/sessions/{sessionId:[0-9]+}/data",
                     "/users/sessions/{sessionId:[0-9]+}/case-handover/consent-preference",
                     "/service/users/sessions/{sessionId:[0-9]+}/case-handover/consent-preference",
+                    "/users/sessions/{sessionId:[0-9]+}/case-handover/consent-rule",
+                    "/service/users/sessions/{sessionId:[0-9]+}/case-handover/consent-rule",
                     "/users/sessions/{sessionId:[0-9]+}/case-handover/{requestId:[0-9]+}/client-consent",
                     "/service/users/sessions/{sessionId:[0-9]+}/case-handover/{requestId:[0-9]+}/client-consent",
                     "/users/sessions/{sessionId:[0-9]+}/supervision/opt-out",
@@ -635,6 +671,8 @@ public class SecurityConfig {
                     "/users/sessions/{sessionId:[0-9]+}/supervisors/{supervisorId:[0-9]+}/return",
                     "/service/users/sessions/{sessionId:[0-9]+}/supervisors/{supervisorId:[0-9]+}/return",
                     "/users/sessions/{sessionId:[0-9]+}/supervisors",
+                    "/users/sessions/{sessionId:[0-9]+}/supervisors/history",
+                    "/service/users/sessions/{sessionId:[0-9]+}/supervisors/history",
                     "/users/sessions/{sessionId:[0-9]+}/supervisors/{supervisorId:[0-9]+}",
                     "/service/users/sessions/{sessionId:[0-9]+}/supervisors",
                     "/service/users/sessions/{sessionId:[0-9]+}/supervisors/{supervisorId:[0-9]+}",
@@ -696,10 +734,12 @@ public class SecurityConfig {
                 .hasAnyAuthority(USER_ADMIN, TENANT_ADMIN, SINGLE_TENANT_ADMIN)
                 // Called by TenantService when the platform administrator deletes a Träger
                 // (ORISO-Admin#1525). Only that person may empty a Träger, never a Träger admin.
+                // No shape constraint on the id: Spring also reads "+5" or "0x5" as 5, and such a
+                // spelling must not fall through to the /useradmin/** catch-all below.
                 .requestMatchers(
                     HttpMethod.POST,
-                    "/useradmin/tenants/{tenantId:[0-9]+}/deletion",
-                    "/service/useradmin/tenants/{tenantId:[0-9]+}/deletion")
+                    "/useradmin/tenants/{tenantId}/deletion",
+                    "/service/useradmin/tenants/{tenantId}/deletion")
                 .access(this::isHumanPlatformAdmin)
                 .requestMatchers(HttpMethod.GET, "/useradmin/tenantadmins/search")
                 .hasAnyAuthority(TENANT_ADMIN, USER_ADMIN)
@@ -732,16 +772,29 @@ public class SecurityConfig {
                     "/useradmin/consultants/{consultantId:" + UUID_PATTERN + "}",
                     "/service/useradmin/consultants/{consultantId:" + UUID_PATTERN + "}")
                 .hasAnyAuthority(USER_ADMIN, RESTRICTED_AGENCY_ADMIN, TECHNICAL_DEFAULT)
+                // The delete dialog (ORISO-Frontend#2974): the same callers, the same scoping, in
+                // ConsultantDeletionFacade.
+                .requestMatchers(
+                    HttpMethod.GET,
+                    "/useradmin/consultants/{consultantId:" + UUID_PATTERN + "}/deletion",
+                    "/service/useradmin/consultants/{consultantId:" + UUID_PATTERN + "}/deletion")
+                .hasAnyAuthority(USER_ADMIN, RESTRICTED_AGENCY_ADMIN, TECHNICAL_DEFAULT)
+                .requestMatchers(
+                    HttpMethod.POST,
+                    "/useradmin/consultants/{consultantId:" + UUID_PATTERN + "}/deletion",
+                    "/service/useradmin/consultants/{consultantId:" + UUID_PATTERN + "}/deletion")
+                .hasAnyAuthority(USER_ADMIN, RESTRICTED_AGENCY_ADMIN, TECHNICAL_DEFAULT)
                 .requestMatchers(
                     HttpMethod.PUT,
                     "/useradmin/consultants/{consultantId:" + UUID_PATTERN + "}/agencies")
                 .hasAnyAuthority(CONSULTANT_UPDATE, TECHNICAL_DEFAULT)
                 // Moving a counsellor to another Träger crosses the boundary between two Träger:
                 // platform admin only (tenant 0 and both admin roles), not even a Träger admin.
+                // No shape constraint on the id, so no spelling of it reaches the catch-all below.
                 .requestMatchers(
                     HttpMethod.PUT,
-                    "/useradmin/consultants/{consultantId:" + UUID_PATTERN + "}/tenant",
-                    "/service/useradmin/consultants/{consultantId:" + UUID_PATTERN + "}/tenant")
+                    "/useradmin/consultants/{consultantId}/tenant",
+                    "/service/useradmin/consultants/{consultantId}/tenant")
                 .access(this::isPlatformAdmin)
                 // Repairing a missing chat identity changes the consultant, so it follows the
                 // consultant-update authority rather than the /useradmin/** catch-all, which only
@@ -790,6 +843,14 @@ public class SecurityConfig {
                     "/useradmin/users/{userId:" + UUID_PATTERN + "}/identities",
                     "/service/useradmin/users/{userId:" + UUID_PATTERN + "}/identities")
                 .hasAnyAuthority(USER_ADMIN, TECHNICAL_DEFAULT)
+                // Contract confirmation mails across all Träger, with addresses: platform admin
+                // only.
+                .requestMatchers(
+                    "/useradmin/dpa-confirmations",
+                    "/useradmin/dpa-confirmations/**",
+                    "/service/useradmin/dpa-confirmations",
+                    "/service/useradmin/dpa-confirmations/**")
+                .access(this::isPlatformAdmin)
                 // Read-only statistics accounts (ORISO-UserService#1666): managed by platform
                 // admins
                 // only. Must precede the generic /useradmin/** rule, which Träger admins also pass.
@@ -862,6 +923,14 @@ public class SecurityConfig {
                     "/useradmin/agencies/{agencyId:[0-9]+}/deletion",
                     "/service/useradmin/agencies/{agencyId:[0-9]+}/deletion")
                 .hasAnyAuthority(USER_ADMIN, TENANT_ADMIN, SINGLE_TENANT_ADMIN)
+                // Stamp before a case sharing setting change (#1797). Every admin who may change
+                // the setting in AgencyService reaches it; the facade narrows to the AdminScope.
+                .requestMatchers(
+                    HttpMethod.POST,
+                    "/useradmin/agencies/{agencyId:[0-9]+}/casesharingstamp",
+                    "/service/useradmin/agencies/{agencyId:[0-9]+}/casesharingstamp")
+                .hasAnyAuthority(
+                    USER_ADMIN, TENANT_ADMIN, SINGLE_TENANT_ADMIN, RESTRICTED_AGENCY_ADMIN)
                 // Contact person per counselling centre and Träger (ORISO-Admin#1534). Every admin
                 // role reaches it; ContactPersonAdminService narrows to the caller's AdminScope
                 // (agency admins: own centres only, never the Träger default).
@@ -906,6 +975,27 @@ public class SecurityConfig {
                     "/service/useradmin/tenants/{tenantId:[0-9]+}/contactperson",
                     "/service/useradmin/tenants/{tenantId:[0-9]+}/contactperson/candidates")
                 .hasAnyAuthority(USER_ADMIN, TENANT_ADMIN, SINGLE_TENANT_ADMIN)
+                // ADR-049: the "Löschen" values and the configuration log. Every admin role reads
+                // them (D4); only the platform admin changes a value.
+                .requestMatchers(
+                    HttpMethod.GET,
+                    "/useradmin/deletion-settings",
+                    "/service/useradmin/deletion-settings",
+                    "/useradmin/configuration-changes",
+                    "/service/useradmin/configuration-changes")
+                .hasAnyAuthority(
+                    USER_ADMIN,
+                    TENANT_ADMIN,
+                    SINGLE_TENANT_ADMIN,
+                    RESTRICTED_AGENCY_ADMIN,
+                    CONSULTANT_CREATE,
+                    GLOBAL_SUPPORT_ADMIN)
+                .requestMatchers(
+                    "/useradmin/deletion-settings",
+                    "/service/useradmin/deletion-settings",
+                    "/useradmin/configuration-changes",
+                    "/service/useradmin/configuration-changes")
+                .access(this::isPlatformAdmin)
                 .requestMatchers(
                     "/useradmin", "/useradmin/**", "/service/useradmin", "/service/useradmin/**")
                 .hasAnyAuthority(USER_ADMIN, TECHNICAL_DEFAULT)
@@ -990,6 +1080,8 @@ public class SecurityConfig {
                     "/service/users/calendar/proposals/{proposalId}/accept",
                     "/users/calendar/proposals/{proposalId}/decline",
                     "/service/users/calendar/proposals/{proposalId}/decline",
+                    "/users/calendar/invitation-appointments/{appointmentId}",
+                    "/service/users/calendar/invitation-appointments/{appointmentId}",
                     "/users/calendar/colleague-appointments",
                     "/service/users/calendar/colleague-appointments",
                     "/users/calendar/colleague-appointments/{appointmentId}",
@@ -1027,6 +1119,11 @@ public class SecurityConfig {
                     "/users/appointments/upcoming",
                     "/service/users/appointments/upcoming")
                 .hasAnyAuthority(USER_DEFAULT, ANONYMOUS_DEFAULT, CONSULTANT_DEFAULT)
+                // ORISO-Frontend#2974, ADR-049: an advice seeker deletes their own chat; it goes
+                // into the archive first. SessionDeleteService checks whose chat it is. Only
+                // DELETE opens: archiving stays the counsellor's.
+                .requestMatchers(HttpMethod.DELETE, "/users/sessions/{sessionId:[0-9]+}")
+                .hasAnyAuthority(USER_DEFAULT, CONSULTANT_DEFAULT)
                 .requestMatchers(
                     "/users/consultants/sessions/{sessionId:[0-9]+}",
                     "/users/consultants/sessions/{sessionId:[0-9]+}/enquiry/opened",

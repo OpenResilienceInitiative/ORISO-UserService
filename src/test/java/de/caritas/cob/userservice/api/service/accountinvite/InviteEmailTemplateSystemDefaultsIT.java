@@ -91,7 +91,7 @@ class InviteEmailTemplateSystemDefaultsIT {
     templateRepository.deleteAll();
   }
 
-  // --- the seed ----------------------------------------------------------------------------
+  // the seed
 
   @Test
   void seed_Should_WriteOneActivePlatformDefaultPerKindAndLanguage() throws Exception {
@@ -127,7 +127,7 @@ class InviteEmailTemplateSystemDefaultsIT {
     assertThat(systemDefaults()).hasSize(4);
   }
 
-  // --- who sees, uses and changes the defaults ---------------------------------------------
+  // who sees, uses and changes the defaults
 
   @Test
   void systemDefaults_Should_BeVisibleToEveryAdmin() throws Exception {
@@ -207,7 +207,7 @@ class InviteEmailTemplateSystemDefaultsIT {
     assertThat(service.createTemplate(command("Platform")).getSystemDefault()).isFalse();
   }
 
-  // --- isolation: own Träger + platform, never another Träger ------------------------------
+  // isolation: own Träger + platform, never another Träger
 
   @Test
   void nonPlatformAdmins_Should_SeeExactlySystemDefaultsAndTheirOwnTraegersTemplates()
@@ -306,7 +306,7 @@ class InviteEmailTemplateSystemDefaultsIT {
     assertThat(service.mayChange(byTraegerAdmin)).isTrue();
   }
 
-  // --- helpers ---------------------------------------------------------------------------------
+  // helpers
 
   private void runSystemDefaultsSeed() throws Exception {
     try (Connection connection = dataSource.getConnection()) {

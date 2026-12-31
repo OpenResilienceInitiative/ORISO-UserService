@@ -1,5 +1,6 @@
 package de.caritas.cob.userservice.api.adapters.web.controller.interceptor;
 
+import de.caritas.cob.userservice.api.workflow.accountinactivity.AccountInactivityIdentityRoles;
 import de.caritas.cob.userservice.api.workflow.accountinactivity.AccountInactivityService;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
@@ -29,16 +30,14 @@ public class AccountInactivityAccessFilter extends OncePerRequestFilter {
     if (request.getUserPrincipal() instanceof JwtAuthenticationToken authentication) {
       var jwt = authentication.getToken();
       String id = jwt.getSubject();
-      var snapshot = lifecycle.snapshot(id);
       var roles = new java.util.HashSet<String>();
       addRoles(roles, jwt.getClaim("realm_access"));
       Object resources = jwt.getClaim("resource_access");
       if (resources instanceof Map<?, ?> clients)
         clients.values().forEach(client -> addRoles(roles, client));
-      boolean technical =
-          de.caritas.cob.userservice.api.workflow.accountinactivity.AccountInactivityIdentityRoles
-              .isPureTechnical(roles);
-      if (!(snapshot.isEmpty() && technical)) {
+      boolean technical = AccountInactivityIdentityRoles.isPureTechnical(roles);
+      // Only a pure technical account without a lifecycle row is exempt. admit reads under lock.
+      if (!technical || lifecycle.snapshot(id).isPresent()) {
         Object authTime = jwt.getClaim("auth_time");
         Instant login = authTime instanceof Number n ? Instant.ofEpochSecond(n.longValue()) : null;
         if (!lifecycle.admit(id, login)) {

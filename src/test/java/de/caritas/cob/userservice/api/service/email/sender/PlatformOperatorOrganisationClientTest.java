@@ -58,6 +58,22 @@ class PlatformOperatorOrganisationClientTest {
                 "info@betreiber.example · 030 123456"));
   }
 
+  // TenantService stores the operator block HTML-encoded; the mail escapes values itself.
+  @Test
+  void decodesTheStoredOperatorBlock() {
+    givenOperator(
+        Map.of(
+            "legalName", "Betreiber &amp; Co gGmbH",
+            "address", "Weg 1 &amp; 2",
+            "contactEmail", "info&#64;betreiber.example",
+            "contactPhone", "&#43;49 30 123456"));
+
+    var organisation = client().fetch().orElseThrow();
+    assertThat(organisation.name()).isEqualTo("Betreiber & Co gGmbH");
+    assertThat(organisation.address()).isEqualTo("Weg 1 & 2");
+    assertThat(organisation.contactLine()).contains("info@betreiber.example", "+49 30 123456");
+  }
+
   @Test
   void fallsBackToTheShortName_When_noLegalNameIsEntered() {
     givenOperator(Map.of("shortName", "Betreiber", "contactEmail", "info@betreiber.example"));

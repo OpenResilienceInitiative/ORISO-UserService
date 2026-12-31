@@ -9,6 +9,7 @@ import de.caritas.cob.userservice.api.adapters.web.dto.UserSessionResponseDTO;
 import de.caritas.cob.userservice.api.facade.ChatConverter;
 import de.caritas.cob.userservice.api.helper.ColleagueChatDisplayName;
 import de.caritas.cob.userservice.api.helper.ConsultantDisplayNameResolver;
+import de.caritas.cob.userservice.api.helper.CustomLocalDateTime;
 import de.caritas.cob.userservice.api.model.Chat;
 import de.caritas.cob.userservice.api.model.Consultant;
 import de.caritas.cob.userservice.api.model.ConversationType;
@@ -16,6 +17,7 @@ import de.caritas.cob.userservice.api.model.GroupChatParticipant;
 import de.caritas.cob.userservice.api.model.GroupChatParticipant.ParticipantRole;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Predicate;
 import java.util.stream.Collectors;
 import lombok.RequiredArgsConstructor;
 
@@ -32,6 +34,9 @@ final class ChatListMapper {
   private final Map<String, Consultant> membersOnlyProfiles;
   private final ConsultantDisplayNameResolver consultantDisplayNameResolver;
 
+  /** Whether the owner's real name and username may go out with this chat (CrossTraegerNames). */
+  private final Predicate<Chat> ownerNamed;
+
   UserSessionResponseDTO forUser(Chat chat) {
     return new UserSessionResponseDTO().chat(createUserChat(chat));
   }
@@ -39,15 +44,16 @@ final class ChatListMapper {
   ConsultantSessionResponseDTO forConsultant(Chat chat, String inviteToken) {
     var userChat = createUserChat(chat);
     var owner = chat.getChatOwner();
+    var named = ownerNamed.test(chat);
     userChat.setInviteToken(inviteToken);
     return new ConsultantSessionResponseDTO()
         .chat(userChat)
         .consultant(
             new SessionConsultantForConsultantDTO()
                 .id(owner.getId())
-                .firstName(owner.getFirstName())
-                .lastName(owner.getLastName())
-                .username(owner.getUsername())
+                .firstName(named ? owner.getFirstName() : null)
+                .lastName(named ? owner.getLastName() : null)
+                .username(named ? owner.getUsername() : null)
                 .avatarKind(owner.getAvatarKind() == null ? null : owner.getAvatarKind().name())
                 .avatarId(owner.getAvatarId()));
   }
@@ -103,6 +109,8 @@ final class ChatListMapper {
     var profiles = chat.isMembersOnly() ? membersOnlyProfiles : localProfiles;
     result.setParticipants(
         participants.stream().map(p -> participantDto(chat, p, profiles)).toList());
+    // ORISO-Frontend#2730, ADR-049: read-only until this date, then deleted.
+    result.setDeletionDueAt(CustomLocalDateTime.toIsoTime(chat.getDeletionDueAt()));
     result.setSourceLanguage(chat.getSourceLanguage());
     result.setHintMessageTranslations(chat.getHintMessageTranslations());
     result.setGroupChatRulesTranslations(chat.getGroupChatRulesTranslations());

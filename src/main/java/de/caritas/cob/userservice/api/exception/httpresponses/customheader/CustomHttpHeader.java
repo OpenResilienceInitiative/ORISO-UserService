@@ -12,11 +12,6 @@ public class CustomHttpHeader {
 
   private final @NonNull HttpStatusExceptionReason httpStatusExceptionReason;
 
-  /**
-   * Build the header object.
-   *
-   * @return an instance of {@link HttpHeaders}
-   */
   public HttpHeaders buildHeader() {
     HttpHeaders headers = new HttpHeaders();
     headers.add("X-Reason", this.httpStatusExceptionReason.name());

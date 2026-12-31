@@ -10,11 +10,14 @@ import de.caritas.cob.userservice.api.admin.service.admin.AdminAgencyRelationSer
 import de.caritas.cob.userservice.api.admin.service.admin.AdminScope;
 import de.caritas.cob.userservice.api.admin.service.admin.AdminScope.Target;
 import de.caritas.cob.userservice.api.exception.httpresponses.CustomValidationHttpStatusException;
+import de.caritas.cob.userservice.api.exception.httpresponses.NotFoundException;
 import de.caritas.cob.userservice.api.port.out.AdminAgencyRepository;
 import de.caritas.cob.userservice.api.port.out.ConsultantAgencyRepository;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
 import de.caritas.cob.userservice.api.port.out.UserRepository;
 import de.caritas.cob.userservice.api.service.accountinvite.DeletedUnitInviteRevocation;
+import de.caritas.cob.userservice.api.service.agency.AgencyService;
+import de.caritas.cob.userservice.api.tenant.TenantContext;
 import java.time.Clock;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
@@ -37,13 +40,15 @@ import org.springframework.stereotype.Service;
  *   <li>Invitations and invite links are revoked, so nobody new joins.
  *   <li>Enquiries nobody has taken yet are closed.
  *   <li>Advice seekers whose only Beratungsstelle this is are marked for deletion. Those who also
- *       belong to another keep their account: their sessions here are marked and purged with their
- *       Matrix room at night, and their membership here is removed.
+ *       belong to another, or take part in its group chat, keep their account: their sessions here
+ *       are marked and purged with their Matrix room at night, and their membership here is
+ *       removed.
  *   <li>Counsellors whose only Beratungsstelle this is are marked for deletion; the others only
  *       lose this one.
  *   <li>Agency admins lose their assignment to it; their account stays.
  *   <li>Its group chats are deleted with their Matrix rooms: scheduled and running ones, and whole
- *       recurring series, without creating a next occurrence.
+ *       recurring series, without creating a next occurrence. One that also has another
+ *       Beratungsstelle of the Träger stays there; one shared with another Träger is reported.
  * </ul>
  *
  * <p>Enquiries and advice seekers go before the counsellors: UserService refuses to take the last
@@ -67,15 +72,30 @@ public class AgencyDeletionCascadeService {
   private final @NonNull AdminAgencyRepository adminAgencyRepository;
   private final @NonNull AdminAgencyRelationService adminAgencyRelationService;
   private final @NonNull AgencyGroupChatDeleter groupChatDeleter;
+  private final @NonNull AgencyService agencyService;
   private final @NonNull Clock clock;
 
   /** What deleting the Beratungsstelle would do; shown before the admin confirms. */
   public AgencyDeletionPreviewDTO preview(Long agencyId) {
     assertMay(agencyId);
     var counsellors = splitCounsellors(agencyId);
+    // An advice seeker of this Beratungsstelle may be registered with, or counsel at, another
+    // Träger (ORISO-Frontend#3066). These counts decide it as the cascade does; only counts leave
+    // this method.
+    var owner = ownerOf(agencyId);
+    long adviceSeekers =
+        owner.counting(
+            () ->
+                userRepository.countActiveAdviceSeekersOnlyInAgency(
+                    agencyId, owner.tenantId(), owner.onlyTenant()));
+    long keptSessions =
+        owner.counting(
+            () ->
+                sessionRepository.countSessionsOfKeptAdviceSeekers(
+                    agencyId, owner.tenantId(), owner.onlyTenant()));
     return new AgencyDeletionPreviewDTO()
-        .adviceSeekers(userRepository.countActiveAdviceSeekersOnlyInAgency(agencyId))
-        .keptAdviceSeekerSessions(sessionRepository.countSessionsOfKeptAdviceSeekers(agencyId))
+        .adviceSeekers(adviceSeekers)
+        .keptAdviceSeekerSessions(keptSessions)
         .openEnquiries(sessionRepository.countUnassignedEnquiriesOfAgency(agencyId))
         .consultantsDeleted((long) counsellors.onlyHere().size())
         .consultantsUnassigned((long) counsellors.alsoElsewhere().size())
@@ -148,6 +168,28 @@ public class AgencyDeletionCascadeService {
     return result.failures(failures).complete(failures.isEmpty());
   }
 
+  /**
+   * The Träger the Beratungsstelle belongs to, as AgencyService has it. A Träger admin's own Träger
+   * stands in, unconfirmed, for a Beratungsstelle AgencyService does not return: {@link #assertMay}
+   * lets it pass, and it may be another Träger's.
+   */
+  private CentreOwner ownerOf(Long agencyId) {
+    var acting = TenantContext.getCurrentTenant();
+    if (acting == null) {
+      return new CentreOwner(null, false);
+    }
+    var agency = agencyService.getAgencyWithoutCaching(agencyId);
+    var owner = agency == null ? null : agency.getTenantId();
+    if (!TenantContext.TECHNICAL_TENANT_ID.equals(acting)) {
+      return new CentreOwner(acting, acting.equals(owner));
+    }
+    if (owner == null) {
+      // Not knowing whose centre it is must not decide whose account is deleted.
+      throw new NotFoundException("Tenant of agency %s unknown", agencyId);
+    }
+    return new CentreOwner(owner, true);
+  }
+
   private void assertMay(Long agencyId) {
     // The Beratungsstelle is already marked in AgencyService when the cascade runs.
     adminScope.assertMay(Target.removedAgencies(List.of(agencyId)));
@@ -207,8 +249,11 @@ public class AgencyDeletionCascadeService {
       AgencyDeletionResultDTO result,
       List<AgencyDeletionFailureDTO> failures) {
     List<String> linked;
+    CentreOwner owner;
     try {
-      linked = userRepository.findActiveAdviceSeekerIdsLinkedToAgency(agencyId);
+      owner = ownerOf(agencyId);
+      linked =
+          owner.withinReach(() -> userRepository.findActiveAdviceSeekerIdsLinkedToAgency(agencyId));
     } catch (RuntimeException e) {
       failures.add(failure(KindEnum.ADVICE_SEEKER, null, e));
       result.adviceSeekers(0L).keptAdviceSeekerSessions(0L);
@@ -218,7 +263,7 @@ public class AgencyDeletionCascadeService {
     long keptSessions = 0;
     for (String userId : linked) {
       try {
-        var outcome = adviceSeekerUnlinker.unlink(userId, agencyId, now);
+        var outcome = adviceSeekerUnlinker.unlink(userId, agencyId, owner, now);
         if (outcome instanceof AgencyAdviceSeekerUnlinker.OnlyHere) {
           askerUserAdminFacade.markAskerForDeletion(userId);
           marked++;

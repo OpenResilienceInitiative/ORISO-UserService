@@ -301,6 +301,25 @@ class ConsultantAdminFacadeTest {
     org.mockito.Mockito.verifyNoInteractions(consultantAgencyAdminService);
   }
 
+  @Test
+  void stampCaseSharingBeforeSettingChange_Should_StampWithTheCentresTenant() {
+    givenAgencyOfTenant(1L, 7L);
+
+    this.consultantAdminFacade.stampCaseSharingBeforeSettingChange(1L);
+
+    verify(caseSharingTypeChangeStamper).stampBeforeSettingChange(1L, 7L);
+    org.mockito.Mockito.verifyNoInteractions(consultantAgencyAdminService);
+  }
+
+  @Test
+  void stampCaseSharingBeforeSettingChange_Should_StampNothing_When_TheCentreIsUnknown() {
+    org.junit.jupiter.api.Assertions.assertThrows(
+        de.caritas.cob.userservice.api.exception.httpresponses.NotFoundException.class,
+        () -> this.consultantAdminFacade.stampCaseSharingBeforeSettingChange(1L));
+
+    org.mockito.Mockito.verifyNoInteractions(caseSharingTypeChangeStamper);
+  }
+
   private void givenAgencyOfTenant(Long agencyId, Long tenantId) {
     var agency = new de.caritas.cob.userservice.api.adapters.web.dto.AgencyDTO();
     agency.setId(agencyId);

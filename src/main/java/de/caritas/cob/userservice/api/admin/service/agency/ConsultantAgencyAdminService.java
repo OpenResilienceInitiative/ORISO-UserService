@@ -33,6 +33,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.beanutils.BeanUtils;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 /** Service class to handle administrative operations on consultant-agencies. */
@@ -170,16 +171,27 @@ public class ConsultantAgencyAdminService {
     return isNotBlank(stringToCheck) && !"null".equals(stringToCheck);
   }
 
-  /**
-   * Marks all assigned consultants of team agency as team consultants.
-   *
-   * @param agencyId the id of the agency
-   */
   public void markAllAssignedConsultantsAsTeamConsultant(Long agencyId) {
-    this.consultantAgencyRepository.findByAgencyIdAndDeleteDateIsNull(agencyId).stream()
-        .map(ConsultantAgency::getConsultant)
+    markAssignedConsultants(agencyId);
+  }
+
+  /** Isolate best-effort marking from the appointment. Only report active assignments. */
+  @Transactional(propagation = Propagation.REQUIRES_NEW)
+  public boolean markForNewTeamCase(Long agencyId, String directConsultantId) {
+    var assigned = markAssignedConsultants(agencyId);
+    return directConsultantId != null
+        && assigned.stream().anyMatch(c -> directConsultantId.equals(c.getId()));
+  }
+
+  private List<Consultant> markAssignedConsultants(Long agencyId) {
+    var assigned =
+        consultantAgencyRepository.findByAgencyIdAndDeleteDateIsNull(agencyId).stream()
+            .map(ConsultantAgency::getConsultant)
+            .toList();
+    assigned.stream()
         .filter(this::notAlreadyTeamConsultant)
         .forEach(this::markConsultantAsTeamConsultant);
+    return assigned;
   }
 
   private boolean notAlreadyTeamConsultant(Consultant consultant) {

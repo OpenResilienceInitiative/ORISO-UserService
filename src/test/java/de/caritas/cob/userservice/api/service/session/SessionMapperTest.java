@@ -32,6 +32,28 @@ import org.junit.jupiter.api.Test;
 
 class SessionMapperTest {
 
+  /**
+   * ORISO-Frontend#2974, ADR-049: the chat says until when it stays readable and who deleted it.
+   */
+  @Test
+  void sessionDtoTellsWhenAChatTheAdviceSeekerDeletedIsGone() {
+    Session session = new EasyRandom().nextObject(Session.class);
+    session.setDeletionDueAt(java.time.LocalDateTime.of(2026, 12, 25, 10, 0));
+    session.setDeletionRequestedBy(
+        de.caritas.cob.userservice.api.model.SessionDeletionRequester.ADVICE_SEEKER);
+
+    var dto = new SessionMapper().convertToSessionDTO(session);
+
+    assertEquals("2026-12-25T10:00:00Z", dto.getDeletionDueAt());
+    assertEquals("ADVICE_SEEKER", dto.getDeletionRequestedBy());
+
+    session.setDeletionDueAt(null);
+    session.setDeletionRequestedBy(null);
+    var none = new SessionMapper().convertToSessionDTO(session);
+    org.junit.jupiter.api.Assertions.assertNull(none.getDeletionDueAt());
+    org.junit.jupiter.api.Assertions.assertNull(none.getDeletionRequestedBy());
+  }
+
   @Test
   void sessionDtoCarriesTheCaseSharingModelTheCaseWasCreatedUnder() {
     // FE#2494 *4: the UI offers case handover by the case's own model.
@@ -42,6 +64,26 @@ class SessionMapperTest {
     session.setCaseSharingModel(null);
     org.junit.jupiter.api.Assertions.assertNull(
         new SessionMapper().convertToSessionDTO(session).getCaseSharingModel());
+  }
+
+  @Test
+  void theCounsellorsRealNameGoesOutOnlyWhereTheNameRuleAllowsIt() {
+    // Frank's decision of 21 Dec 2026: none for a counsellor of another Träger.
+    Session session = new EasyRandom().nextObject(Session.class);
+    session.getConsultant().setFirstName("Real");
+    session.getConsultant().setLastName("Name");
+
+    var named = new SessionMapper(row -> row == session).toConsultantSessionDto(session);
+    var withheld = new SessionMapper(row -> false).toConsultantSessionDto(session);
+    var byDefault = new SessionMapper().toConsultantSessionDto(session);
+
+    assertEquals("Real", named.getConsultant().getFirstName());
+    assertEquals("Name", named.getConsultant().getLastName());
+    for (var dto : java.util.List.of(withheld, byDefault)) {
+      assertEquals(session.getConsultant().getId(), dto.getConsultant().getId());
+      org.junit.jupiter.api.Assertions.assertNull(dto.getConsultant().getFirstName());
+      org.junit.jupiter.api.Assertions.assertNull(dto.getConsultant().getLastName());
+    }
   }
 
   @Test

@@ -40,6 +40,7 @@ class AssignSessionSilentMembersTest {
   private final FakeSynapseHomeserver homeserver = new FakeSynapseHomeserver();
   private final ConsultantService consultantService = mock(ConsultantService.class);
   private final AuthenticatedUser caller = mock(AuthenticatedUser.class);
+  private final SessionService sessions = mock(SessionService.class);
   private AssignSessionFacade facade;
 
   private final Consultant previousOwner = consultant("a");
@@ -51,9 +52,11 @@ class AssignSessionSilentMembersTest {
 
   @BeforeEach
   void setUp() {
+    var repository = mock(de.caritas.cob.userservice.api.port.out.SessionRepository.class);
+    when(repository.findByIdForUpdate(42L)).thenAnswer(call -> Optional.of(session));
     facade =
         new AssignSessionFacade(
-            mock(SessionService.class),
+            sessions,
             new MatrixSessionAssignmentGateway(homeserver.gateway()),
             caller,
             mock(EmailNotificationFacade.class),
@@ -61,7 +64,8 @@ class AssignSessionSilentMembersTest {
             new UnauthorizedMembersProvider(consultantService),
             mock(SessionSupervisorFacade.class),
             mock(TeamSessionReadOnlyService.class),
-            mock(CaseHandoverService.class));
+            mock(CaseHandoverService.class),
+            new de.caritas.cob.userservice.api.service.SessionOwnerLock(repository));
     when(caller.getUserId()).thenReturn("admin");
 
     // A direct room as the fan-out leaves it: owner at 100, colleagues of the centre as readers.
@@ -85,6 +89,14 @@ class AssignSessionSilentMembersTest {
     session.setIsConsultantDirectlySet(true);
     session.setTeamSession(false);
     session.setMatrixRoomId(room);
+    when(sessions.updateConsultantAndStatusForSession(session, newOwner, SessionStatus.IN_PROGRESS))
+        .thenAnswer(
+            call -> {
+              session.setConsultant(newOwner);
+              session.setOwnershipRevision(1);
+              return new de.caritas.cob.userservice.api.service.session.SessionOwnershipService
+                  .OwnershipChange(42L, newOwner.getId(), 1);
+            });
     when(consultantService.findConsultantsByAgencyId(AGENCY_ID))
         .thenReturn(List.of(previousOwner, newOwner, colleague));
     Stream.of(previousOwner, newOwner, colleague, otherCentre)
@@ -126,6 +138,42 @@ class AssignSessionSilentMembersTest {
     assertThat(homeserver.isMember(room, previousOwner.getMatrixUserId())).isTrue();
     assertThat(homeserver.isMember(room, colleague.getMatrixUserId())).isFalse();
     assertThat(homeserver.isMember(room, otherCentre.getMatrixUserId())).isFalse();
+  }
+
+  @Test
+  void failedAssignmentKeepsTheSilentMemberAtReaderLevel() {
+    var failure = new IllegalStateException("write failed");
+    org.mockito.Mockito.doThrow(failure)
+        .when(sessions)
+        .updateConsultantAndStatusForSession(session, newOwner, SessionStatus.IN_PROGRESS);
+
+    org.assertj.core.api.Assertions.assertThatThrownBy(
+            () -> facade.assignSession(session, newOwner, null))
+        .isSameAs(failure);
+
+    assertThat(homeserver.powerOf(room, newOwner.getMatrixUserId())).isEqualTo(-1);
+    assertThat(homeserver.canPost(room, newOwner.getMatrixUserId())).isFalse();
+    assertThat(homeserver.canPost(room, previousOwner.getMatrixUserId())).isTrue();
+  }
+
+  @Test
+  void refusedPromotionCompensatesOnlyTheCommittedRevision() {
+    homeserver.memberLeaves(room, previousOwner.getMatrixUserId());
+    org.assertj.core.api.Assertions.assertThatThrownBy(
+            () -> facade.assignSession(session, newOwner, null))
+        .isInstanceOf(
+            de.caritas.cob.userservice.api.exception.httpresponses.InternalServerErrorException
+                .class);
+
+    org.mockito.Mockito.verify(sessions)
+        .compensateConsultantAssignment(
+            42L,
+            new de.caritas.cob.userservice.api.service.session.SessionOwnershipService
+                .OwnershipChange(42L, newOwner.getId(), 1),
+            previousOwner,
+            SessionStatus.IN_PROGRESS,
+            false);
+    assertThat(homeserver.canPost(room, newOwner.getMatrixUserId())).isFalse();
   }
 
   private static Consultant consultant(String localpart) {

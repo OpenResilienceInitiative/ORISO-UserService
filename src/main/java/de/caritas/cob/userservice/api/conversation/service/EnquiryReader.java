@@ -15,6 +15,7 @@ import de.caritas.cob.userservice.api.model.Consultant;
 import de.caritas.cob.userservice.api.port.out.ConsultantTopicRepository;
 import de.caritas.cob.userservice.api.port.out.RegisteredEnquiryCounts;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
+import de.caritas.cob.userservice.api.service.chat.CrossTraegerNames;
 import de.caritas.cob.userservice.api.service.session.SessionMapper;
 import de.caritas.cob.userservice.api.service.user.UserAccountService;
 import de.caritas.cob.userservice.api.tenant.TenantContext;
@@ -38,6 +39,7 @@ public class EnquiryReader {
   private final SessionRepository sessions;
   private final ConsultantTopicRepository topics;
   private final LiveChatQueuePresence presence;
+  private final CrossTraegerNames names;
   private final UserAccountService accounts;
 
   @Transactional(readOnly = true)
@@ -47,9 +49,8 @@ public class EnquiryReader {
     var agencies = agencies(viewer);
     var assignedTopics = assignedTopics(viewer);
     if (agencies.isEmpty() && assignedTopics.isEmpty()) return Page.empty(page);
-    return sessions
-        .findRegisteredEnquiries(agencies, assignedTopics, page)
-        .map(new SessionMapper()::toConsultantSessionDto);
+    var rows = sessions.findRegisteredEnquiries(agencies, assignedTopics, page);
+    return rows.map(new SessionMapper(names.shownFor(rows.getContent()))::toConsultantSessionDto);
   }
 
   @Transactional(readOnly = true)
@@ -60,13 +61,13 @@ public class EnquiryReader {
     if (assignedTopics.isEmpty()) return Page.empty(page);
     var now = nowInUtc();
     var cutoff = presence.holdCutoff(now);
-    var mapper = new SessionMapper();
     // Only the topic queue crosses tenant boundaries. Map the page before closing the transaction.
     var rows =
         TenantContext.supplyAcrossTenants(
             () ->
                 sessions.findAnonymousEnquiriesVisibleForConsultantsByTopicsOnly(
                     assignedTopics, NEW, cutoff, ANONYMOUS, page));
+    var mapper = new SessionMapper(names.shownFor(rows.getContent()));
     return rows.map(
         session ->
             mapper

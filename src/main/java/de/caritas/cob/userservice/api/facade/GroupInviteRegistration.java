@@ -108,6 +108,7 @@ public class GroupInviteRegistration {
             .map(ChatAgency::getChat)
             // Only self-help groups are open to clients; internal groups are counsellors-only.
             .filter(chat -> chat.getConversationType() == ConversationType.SELF_HELP)
+            .filter(chat -> !chat.isDeletionPending())
             .findFirst()
             // Unknown, deleted, another agency's or not a self-help group: one answer for all.
             .orElseThrow(

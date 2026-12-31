@@ -15,6 +15,7 @@ import de.caritas.cob.userservice.api.adapters.web.dto.UserChatDTO;
 import de.caritas.cob.userservice.api.container.SessionListQueryParameter;
 import de.caritas.cob.userservice.api.conversation.service.EnquiryReader;
 import de.caritas.cob.userservice.api.facade.userdata.ConsultantDataFacade;
+import de.caritas.cob.userservice.api.service.livechat.LiveChatAcceptance;
 import de.caritas.cob.userservice.api.service.matrix.MatrixRoomMembershipProvider;
 import de.caritas.cob.userservice.api.service.session.SessionService;
 import de.caritas.cob.userservice.api.service.session.SessionSupervisionMarkerService;
@@ -40,6 +41,7 @@ class ConsultantSessionListServiceTest {
   @Mock private ConsultantSessionEnricher consultantSessionEnricher;
   @Mock private ConsultantChatEnricher consultantChatEnricher;
   @Mock private SessionSupervisionMarkerService supervisionMarkerService;
+  @Mock private LiveChatAcceptance liveChatAcceptance;
 
   @Test
   void directChatLookupDefersOwnerNamesToTheGroupResponseWithItsAccessScope() {
@@ -53,7 +55,8 @@ class ConsultantSessionListServiceTest {
             reader,
             consultantSessionEnricher,
             new ConsultantChatEnricher(matrix, names),
-            supervisionMarkerService);
+            supervisionMarkerService,
+            liveChatAcceptance);
     var row = new ConsultantSessionResponseDTO().chat(new UserChatDTO());
     row.getChat().setId(42L);
     row.getChat().setMatrixRoomId("!room:example.invalid");
@@ -64,6 +67,40 @@ class ConsultantSessionListServiceTest {
 
     verify(matrix).joinedRoomsForConsultant(CONSULTANT);
     Mockito.verifyNoInteractions(names);
+  }
+
+  @Test
+  void anOpenedLiveChatRequestSaysWhenThisCounsellorCouldNotAcceptIt() {
+    // ORISO-Frontend#3138
+    var row = new ConsultantSessionResponseDTO();
+    when(sessionService.getVisibleAnonymousLiveChatEnquiriesByIds(CONSULTANT, Set.of(7L)))
+        .thenReturn(List.of(row));
+
+    var rows =
+        consultantSessionListService.retrieveAnonymousLiveChatEnquiriesForConsultantBySessionIds(
+            CONSULTANT, List.of(7L));
+
+    assertEquals(List.of(row), rows);
+    verify(liveChatAcceptance).markBlocked(List.of(row), CONSULTANT.getId());
+  }
+
+  @Test
+  void aLiveChatRequestOfTheOwnTraegerCarriesTheReasonFromTheFirstLookupToo() {
+    // ORISO-Frontend#3138: the first lookup already finds it, so the fallback never runs.
+    var row = new ConsultantSessionResponseDTO().session(new SessionDTO().id(7L));
+    var rows = List.of(row);
+    when(sessionService.getSessionsByIds(CONSULTANT, Set.of(7L), CONSULTANT_ROLES))
+        .thenReturn(rows);
+    when(sessionService.getAllowedSessionsByConsultantAndRoomIds(
+            CONSULTANT, Set.of("!r:example.invalid"), CONSULTANT_ROLES))
+        .thenReturn(rows);
+
+    consultantSessionListService.retrieveSessionsForConsultantAndSessionIds(
+        CONSULTANT, List.of(7L), CONSULTANT_ROLES);
+    consultantSessionListService.retrieveSessionsForConsultantAndRoomIds(
+        CONSULTANT, List.of("!r:example.invalid"), CONSULTANT_ROLES);
+
+    verify(liveChatAcceptance, Mockito.times(2)).markBlocked(rows, CONSULTANT.getId());
   }
 
   @Test

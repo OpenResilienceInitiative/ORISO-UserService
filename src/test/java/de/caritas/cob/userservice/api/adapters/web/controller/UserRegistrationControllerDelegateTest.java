@@ -7,6 +7,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -42,6 +43,7 @@ import de.caritas.cob.userservice.api.port.in.Messaging;
 import de.caritas.cob.userservice.api.service.archive.SessionDeleteService;
 import de.caritas.cob.userservice.api.service.auth.MagicLinkLoginService;
 import de.caritas.cob.userservice.api.service.auth.PasswordResetService;
+import de.caritas.cob.userservice.api.service.botprotection.AltchaService;
 import de.caritas.cob.userservice.api.service.session.SessionService;
 import de.caritas.cob.userservice.api.service.user.UserAccountService;
 import java.util.List;
@@ -82,6 +84,7 @@ class UserRegistrationControllerDelegateTest {
   @Mock private MagicLinkLoginService magicLinkLoginService;
   @Mock private PasswordResetService passwordResetService;
   @Mock private SessionDeleteService sessionDeleteService;
+  @Mock private AltchaService altchaService;
 
   @InjectMocks private UserRegistrationControllerDelegate delegate;
 
@@ -154,6 +157,31 @@ class UserRegistrationControllerDelegateTest {
     assertThatThrownBy(() -> delegate.registerUser(user)).isInstanceOf(BadRequestException.class);
 
     verifyNoInteractions(userHelper, createUserFacade);
+  }
+
+  /** ORISO-Helm#99: no account, session or room without a solved bot check. */
+  @Test
+  void registerUserShouldCreateNothingWhenTheBotCheckRefuses() {
+    var user = newUserDto();
+    user.setAltcha("forged");
+    var refused = new BadRequestException("refused");
+    when(userHelper.isUsernameValid(USERNAME)).thenReturn(true);
+    doThrow(refused).when(altchaService).requireSolved("forged");
+
+    assertThatThrownBy(() -> delegate.registerUser(user)).isSameAs(refused);
+
+    verifyNoInteractions(createUserFacade);
+  }
+
+  /** A solution works only once, so a registration that fails anyway must not use it up. */
+  @Test
+  void registerUserShouldNotUseUpTheSolutionWhenTheUsernameIsInvalid() {
+    var user = newUserDto();
+    when(userHelper.isUsernameValid(USERNAME)).thenReturn(false);
+
+    assertThatThrownBy(() -> delegate.registerUser(user)).isInstanceOf(BadRequestException.class);
+
+    verifyNoInteractions(altchaService, createUserFacade);
   }
 
   @Test

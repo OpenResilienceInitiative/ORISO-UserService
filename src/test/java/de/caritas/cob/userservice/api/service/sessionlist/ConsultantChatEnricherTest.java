@@ -70,7 +70,8 @@ class ConsultantChatEnricherTest {
 
     assertThat(result).containsExactly(response);
     assertThat(response.getChat().isMessagesRead()).isTrue();
-    assertThat(response.getLatestMessage()).isEqualTo(Timestamp.valueOf(start));
+    assertThat(response.getLatestMessage())
+        .isEqualTo(Timestamp.from(start.toInstant(java.time.ZoneOffset.UTC)));
     verify(consultantDataFacade).addConsultantDisplayNameToSessionList(List.of(response));
   }
 

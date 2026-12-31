@@ -59,14 +59,16 @@ class NotificationMailComposerTest {
 
   @ParameterizedTest
   @CsvSource({
-    "DE,FORMAL,Neue Nachricht auf Independent Platform,Bitte melden Sie sich an.",
-    "DE,INFORMAL,Neue Nachricht auf Independent Platform,Bitte melde dich an.",
-    "EN,FORMAL,New message on Independent Platform,Please sign in.",
-    "FR,FORMAL,Nouveau message sur Independent Platform,Veuillez vous connecter.",
-    "RU,FORMAL,Новое сообщение на Independent Platform,'Пожалуйста, войдите в систему.'",
-    "TI,FORMAL,ሓድሽ መልእኽቲ ኣብ Independent Platform,በጃኹም እተዉ።",
-    "TR,FORMAL,Independent Platform üzerinde yeni mesaj,Lütfen giriş yapın."
+    "DE,FORMAL,Sie haben eine neue Nachricht,Bitte melden Sie sich an.",
+    "DE,INFORMAL,Du hast eine neue Nachricht,Bitte melde dich an.",
+    "EN,FORMAL,You have a new message,Please sign in.",
+    "FR,FORMAL,Vous avez un nouveau message,Veuillez vous connecter.",
+    "RU,FORMAL,Для Вас есть новое сообщение,'Пожалуйста, войдите в систему.'",
+    "TI,FORMAL,ሓድሽ መልእኽቲ በጺሑኩም ኣሎ,በጃኹም እተዉ።",
+    "TR,FORMAL,Yeni bir mesajınız var,Lütfen giriş yapın."
   })
+  // The advice seeker's subject names no organisation: others may see the preview on a phone
+  // (ORISO-Frontend#2926). Name and logo stay inside the mail; no topic, counsellor or case text.
   void automaticInquiryAcceptedRendersNeutralSubjectAndBothMimePartsInEveryVariant(
       LanguageCode language, Dialect dialect, String subject, String prompt) throws Exception {
     var mail = mail("inquiry-accepted-notification").language(language).dialect(dialect);
@@ -75,13 +77,15 @@ class NotificationMailComposerTest {
     mail.addTemplateDataItem(new TemplateDataDTO().key("messageBody").value("ConfidentialCase"));
 
     var result = composer.compose(mail, 7L);
-    assertThat(result.subject()).isEqualTo(subject).doesNotContain("Träger Sieben");
+    assertThat(result.subject())
+        .isEqualTo(subject)
+        .doesNotContain("Träger", "Independent Platform");
     var mime = OrisoEmailMime.alternative(result);
     assertThat(mime.getContentType()).contains("multipart/alternative");
     assertThat(mime.getCount()).isEqualTo(2);
     for (int index = 0; index < mime.getCount(); index++) {
       assertThat(mime.getBodyPart(index).getContent().toString())
-          .contains("https://tenant.example.org", "Independent Platform")
+          .contains("https://tenant.example.org", "Träger Sieben")
           .doesNotContain("PrivateTopic", "CounsellorName", "ConfidentialCase", "Housing", "{{");
     }
     assertThat(result.html()).contains(prompt);
@@ -96,7 +100,7 @@ class NotificationMailComposerTest {
 
     var result = composer.compose(mail, 7L);
 
-    assertThat(result.subject()).isEqualTo("Neue Nachricht auf Independent Platform");
+    assertThat(result.subject()).isEqualTo("Sie haben eine neue Nachricht");
     assertThat(result.html())
         .contains("Bitte melden Sie sich an.", "https://tenant.example.org")
         .doesNotContain("AddonTitle", "AddonText", "{{");
@@ -104,12 +108,32 @@ class NotificationMailComposerTest {
   }
 
   @Test
-  void automaticNoticeRejectsMissingCanonicalPlatformName() {
+  void addonNotificationForACounsellorNamesTheTraegerInTheSubject() {
+    var mail = mail("addon-notification");
+    mail.addTemplateDataItem(new TemplateDataDTO().key("recipientRole").value("consultant"));
+
+    var result = composer.compose(mail, 7L);
+
+    assertThat(result.subject()).isEqualTo("Neue Nachricht bei Träger Sieben");
+    assertThat(result.html())
+        .contains("Bitte melden Sie sich an.", "mail=mitteilung-beratung")
+        .doesNotContain("{{");
+    assertThat(result.text()).doesNotContain("{{");
+  }
+
+  @Test
+  void automaticNoticeShowsTheTraegerLogo() {
     var branding = new EmailBranding("Träger Sieben", null, "#1c4f8f", null, null);
-    when(brandValues.values(branding, 7L)).thenReturn(Map.of("platformName", "Träger Sieben"));
-    assertThatThrownBy(() -> composer.compose(mail("inquiry-accepted-notification"), 7L))
-        .isInstanceOf(IllegalStateException.class)
-        .hasMessageContaining("EMAIL_BRANDING_NAME");
+    Map<String, String> values = new LinkedHashMap<>(brandValues.values(branding, 7L));
+    values.put("logoUrl", "https://tenant.example.org/service/tenant/public/branding/7/logo");
+    when(brandValues.values(branding, 7L)).thenReturn(values);
+
+    var result = composer.compose(mail("inquiry-accepted-notification"), 7L);
+
+    assertThat(result.subject()).isEqualTo("Sie haben eine neue Nachricht");
+    assertThat(result.html())
+        .contains("https://tenant.example.org/service/tenant/public/branding/7/logo")
+        .doesNotContain("Independent Platform");
   }
 
   @Test

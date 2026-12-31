@@ -9,7 +9,11 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
-/** Daily run of the case handover retention (#1115); one replica claims each run. */
+/**
+ * Runs the case handover retention (#1115) every minute, because the platform admin can set the
+ * period down to "immediately" (ADR-049 D7). One replica claims each run. The claim is shorter than
+ * the interval; should a long run overlap the next one, the row locks per case keep both correct.
+ */
 @Component
 @RequiredArgsConstructor
 public class CaseHandoverRetentionScheduler {
@@ -19,10 +23,10 @@ public class CaseHandoverRetentionScheduler {
   private final @NonNull CaseHandoverRetentionService retentionService;
   private final @NonNull ScheduledTaskClaimService taskClaimService;
 
-  @Value("${case.handover.retention.claim.duration:PT12H}")
+  @Value("${case.handover.retention.claim.duration:PT50S}")
   private Duration claimDuration;
 
-  @Scheduled(cron = "${case.handover.retention.cron:0 0 3 * * ?}")
+  @Scheduled(cron = "${case.handover.retention.cron:0 * * * * *}")
   public void purgeExpiredRequests() {
     if (!taskClaimService.tryClaim(TASK_NAME, claimDuration)) {
       return;

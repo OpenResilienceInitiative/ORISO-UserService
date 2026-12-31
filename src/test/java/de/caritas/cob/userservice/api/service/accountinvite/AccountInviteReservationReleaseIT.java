@@ -148,7 +148,7 @@ class AccountInviteReservationReleaseIT {
     tenantReleaseTaskRepository.deleteAll();
   }
 
-  // --- revoke -----------------------------------------------------------------------------------
+  // revoke
 
   @Test
   void revokingTheOnlyAdminInviteOfANewAgency_Should_ReleaseItsNumber() {
@@ -331,7 +331,7 @@ class AccountInviteReservationReleaseIT {
     assertThat(tenantReleaseTaskRepository.count()).isZero();
   }
 
-  // --- expiry -----------------------------------------------------------------------------------
+  // expiry
 
   @Test
   void anExpiredAdminInvite_Should_ReleaseItsNumber_Once() {
@@ -368,7 +368,7 @@ class AccountInviteReservationReleaseIT {
     verify(agencyIdAllocationClient, never()).release(anyLong());
   }
 
-  // --- expiry of invites without a number (ORISO-Admin#1522, ORISO-UserService#1617) -----------
+  // expiry of invites without a number (ORISO-Admin#1522, ORISO-UserService#1617)
 
   @Test
   void anElapsedSentCounsellorInvite_Should_BeExpired_AndFreeItsAddress_EvenUnopened() {
@@ -503,7 +503,7 @@ class AccountInviteReservationReleaseIT {
         .isZero();
   }
 
-  // --- helpers ----------------------------------------------------------------------------------
+  // helpers
 
   private AccountInvite savedInvite(AccountInviteStatus status, LocalDateTime expiresAt) {
     return accountInviteRepository.save(inviteRow(status, expiresAt).build());

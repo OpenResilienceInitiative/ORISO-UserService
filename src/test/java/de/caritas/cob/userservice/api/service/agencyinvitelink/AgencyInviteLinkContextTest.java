@@ -46,6 +46,8 @@ class AgencyInviteLinkContextTest {
 
   @Mock private DirectInvitePolicy directInvitePolicy;
 
+  @Mock private de.caritas.cob.userservice.api.service.botprotection.AltchaService altchaService;
+
   @InjectMocks private AgencyInviteLinkService service;
 
   @Mock private de.caritas.cob.userservice.api.admin.service.admin.AdminScope adminScope;

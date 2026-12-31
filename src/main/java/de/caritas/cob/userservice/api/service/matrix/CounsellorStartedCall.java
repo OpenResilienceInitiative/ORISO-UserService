@@ -74,6 +74,7 @@ public class CounsellorStartedCall {
       return sourceRoomId.equals(call.getSourceRoomId())
           && tenantId.equals(call.getTenantId())
           && call.getEndedAt() == null
+          && !call.moderatorWindowElapsed(now)
           && isActiveCounsellor(call.getCallerMatrixId(), tenantId)
           // Once the call room's observation is lost its memberships may be stale (round 10).
           && call.getMediaObservedAt() != null

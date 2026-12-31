@@ -103,6 +103,28 @@ Source tests use synthetic TCP verdicts and synthetic pictures. Real ClamAV sign
 operator capacity, the Helm opt-in and deployed Admin reload/deletion acceptance are
 separate delivery gates; local Java/database tests do not establish them.
 
+### Legacy session attachments
+
+The server also uses the loopback scanner on the legacy multipart upload path.
+Room access, read-only status and feature permissions remain prerequisites.
+This path admits at most two concurrent reads and scans per replica. The
+existing servlet and ingress limits still apply. The intake adds a 5 MiB
+ceiling and verifies the actual byte count. Only the buffer approved by
+ClamAV is forwarded to Matrix. The server never retries through an unscanned
+path.
+
+An invalid or incomplete body receives HTTP 400. An oversized upload receives
+413, a rejected file receives 422, and a disabled, busy or unavailable scanner
+receives 503. The response carries a fixed error code. This does not change
+the direct, encrypted Matrix upload and separate download scanner.
+
+**Deployment order.** Provision the sidecar from
+[Helm #672](https://github.com/OpenResilienceInitiative/ORISO-Helm/issues/672),
+verify fresh signatures, a clean upload and failure handling, then deploy the
+server. A deployment without the scanner intentionally refuses the legacy
+upload path. Keep the scanner available during application rollback. Do not
+direct a retry to another path after a scan failure.
+
 ## Local checks
 
 Unit gate: `./mvnw -B test` on Java21. The focused HTTP suite builds the actual

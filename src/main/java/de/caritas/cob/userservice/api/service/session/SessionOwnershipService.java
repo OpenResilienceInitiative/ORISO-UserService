@@ -58,6 +58,11 @@ public class SessionOwnershipService {
     if (current.getStatus() == SessionStatus.REJECTED) {
       throw new ConflictException("Rejected enquiry cannot be reopened");
     }
+    if (current.getDeleteDate() != null && isInitialAcceptance(current, newOwner, newStatus)) {
+      // Its room and its row are purged next, whoever holds it by then: accepted now, a running
+      // conversation would be lost. A mark is never taken back, so the purge need not ask again.
+      throw new ConflictException("Enquiry marked for deletion cannot be accepted");
+    }
     requireCurrentOwnership(current, expectedOwnerId, expectedRevision, expectedRowVersion);
     if (current.getConversationType() == null) {
       current.setConversationType(expectedSession.getConversationType());
@@ -180,16 +185,20 @@ public class SessionOwnershipService {
     }
   }
 
+  private static boolean isInitialAcceptance(
+      Session current, @Nullable Consultant newOwner, SessionStatus newStatus) {
+    return newOwner != null
+        && (current.getStatus() == SessionStatus.INITIAL
+            || current.getStatus() == SessionStatus.NEW)
+        && newStatus == SessionStatus.IN_PROGRESS;
+  }
+
   private void apply(
       Session current,
       @Nullable Consultant newOwner,
       SessionStatus newStatus,
       @Nullable LocalDateTime updateDate) {
-    boolean initialAcceptance =
-        newOwner != null
-            && (current.getStatus() == SessionStatus.INITIAL
-                || current.getStatus() == SessionStatus.NEW)
-            && newStatus == SessionStatus.IN_PROGRESS;
+    boolean initialAcceptance = isInitialAcceptance(current, newOwner, newStatus);
     boolean ownerChanged = !Objects.equals(ownerId(current.getConsultant()), ownerId(newOwner));
     if (ownerChanged) {
       current.setConsultant(newOwner);

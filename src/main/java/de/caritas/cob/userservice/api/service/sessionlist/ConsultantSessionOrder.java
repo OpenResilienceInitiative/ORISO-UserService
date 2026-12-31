@@ -2,7 +2,7 @@ package de.caritas.cob.userservice.api.service.sessionlist;
 
 import de.caritas.cob.userservice.api.adapters.web.dto.ConsultantSessionResponseDTO;
 import de.caritas.cob.userservice.api.model.ConsultantSessionCandidate;
-import de.caritas.cob.userservice.api.service.session.SessionMapper;
+import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeParseException;
@@ -26,10 +26,15 @@ public final class ConsultantSessionOrder {
 
   private ConsultantSessionOrder() {}
 
+  // The API exposes an enquiry day, not the JVM's local midnight.
+  private static long enquiryDayMillis(LocalDate day) {
+    return day.atStartOfDay().toInstant(ZoneOffset.UTC).toEpochMilli();
+  }
+
   static long sessionActivityMillis(ConsultantSessionCandidate session) {
-    var enquiryDay = SessionMapper.enquiryMessageDate(session.getEnquiryMessageDate());
+    var enquiryDay = session.getEnquiryMessageDate();
     if (enquiryDay != null) {
-      return enquiryDay.getTime();
+      return enquiryDayMillis(enquiryDay.toLocalDate());
     }
     return session.getCreateDate() == null
         ? NEVER
@@ -37,6 +42,9 @@ public final class ConsultantSessionOrder {
   }
 
   static long latestActivityMillis(ConsultantSessionResponseDTO conversation) {
+    if (conversation.getLatestMessage() instanceof java.sql.Date day) {
+      return enquiryDayMillis(day.toLocalDate());
+    }
     if (conversation.getLatestMessage() != null) {
       return conversation.getLatestMessage().getTime();
     }

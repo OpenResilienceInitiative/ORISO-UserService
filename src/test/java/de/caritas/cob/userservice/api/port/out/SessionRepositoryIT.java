@@ -68,6 +68,31 @@ class SessionRepositoryIT {
     user = null;
   }
 
+  /** ADR-049: the purge reads only the ids of chats whose read window has passed. */
+  @Test
+  void findIdsByDeletionDueAtLessThanEqual_listsOnlyTheDueChats() {
+    var now = java.time.LocalDateTime.of(2026, 12, 11, 12, 0);
+    givenAUser();
+    givenValidSession();
+    session.setDeletionDueAt(now);
+    var dueNow = underTest.save(session);
+    givenValidSession();
+    session.setDeletionDueAt(now.minusSeconds(1));
+    var overdue = underTest.save(session);
+    givenValidSession();
+    session.setDeletionDueAt(now.plusSeconds(1));
+    var notYet = underTest.save(session);
+    givenValidSession();
+    var notPending = underTest.save(session);
+    session = null;
+
+    var ids = underTest.findIdsByDeletionDueAtLessThanEqual(now);
+
+    org.assertj.core.api.Assertions.assertThat(ids)
+        .contains(dueNow.getId(), overdue.getId())
+        .doesNotContain(notYet.getId(), notPending.getId());
+  }
+
   @Test
   @Transactional(propagation = Propagation.NOT_SUPPORTED)
   void staleSessionUpdatesPreserveTheIndependentPreferenceAndUnrelatedData() {
@@ -503,6 +528,37 @@ class SessionRepositoryIT {
 
   private CaseSharingModel modelOf(Long id) {
     return underTest.findById(id).orElseThrow().getCaseSharingModel();
+  }
+
+  /**
+   * #2056: a session with id 0 exists on Dev. A scan after id 0 leaves it out; the job's start,
+   * before every id, finds it first.
+   */
+  @Test
+  void findUnstampedCases_Should_ReachTheSessionWithIdZero_When_StartedBeforeEveryId() {
+    givenAUser();
+    var id = unstampedCase(5L, ConversationType.AGENCY_COUNSELLING, false);
+    entityManager.flush();
+    entityManager.clear();
+    // Its data rows point at the id and are not needed here.
+    entityManager
+        .createNativeQuery("DELETE FROM session_data WHERE session_id = :id")
+        .setParameter("id", id)
+        .executeUpdate();
+    entityManager
+        .createNativeQuery("UPDATE session SET id = 0 WHERE id = :id")
+        .setParameter("id", id)
+        .executeUpdate();
+    var firstOnly = org.springframework.data.domain.PageRequest.of(0, 1);
+    var all = org.springframework.data.domain.PageRequest.of(0, 1000);
+
+    var fromTheStart =
+        underTest.findUnstampedCases(Long.MIN_VALUE, RegistrationType.ANONYMOUS, firstOnly);
+    var afterZero = underTest.findUnstampedCases(0L, RegistrationType.ANONYMOUS, all);
+
+    assertEquals(0L, fromTheStart.get(0).getId());
+    assertFalse(
+        afterZero.stream().map(SessionRepository.UnstampedCase::getId).toList().contains(0L));
   }
 
   /**

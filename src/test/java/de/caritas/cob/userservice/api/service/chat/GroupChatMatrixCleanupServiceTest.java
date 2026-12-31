@@ -21,6 +21,7 @@ import java.util.stream.Stream;
 import org.junit.jupiter.api.*;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.mockito.*;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -110,6 +111,171 @@ class GroupChatMatrixCleanupServiceTest {
     verify(membership, times(2)).addMemberToRoom(chat, id);
   }
 
+  // ORISO-Frontend#2974: a takeover that rolled back gives the raised level back
+
+  @Test
+  void aRolledBackTakeoverLowersTheMemberToTheLevelBefore_andLeavesThemInTheRoom() {
+    givenARaise(Action.RESTORE_LEVEL, 0, null);
+    when(matrix.lowerOwnPowerLevel("!new:matrix", MEMBER, 0)).thenReturn(false, true);
+
+    service.retry(1L);
+    verify(tasks, never()).delete(task);
+    assertThat(task.getAttemptCount()).isEqualTo(1);
+
+    service.retry(1L);
+    verify(tasks).delete(task);
+    verify(membership, never()).removeMemberFromRoomAndConfirm(any(), any());
+  }
+
+  @Test
+  void whoBecameTheOwnerInASecondAttemptKeepsTheLevel() {
+    var chat = givenARaise(Action.RESTORE_LEVEL, 0, null);
+    chat.setChatOwner(colleague());
+
+    service.retry(1L);
+
+    verify(tasks).delete(task);
+    verify(matrix, never()).lowerOwnPowerLevel(any(), any(), anyInt());
+  }
+
+  /** CodeRabbit on #2025: the present owner is somebody else with the same Matrix account. */
+  @ParameterizedTest
+  @EnumSource(
+      value = Action.class,
+      names = {"RESTORE_LEVEL", "REMOVE_MEMBER"})
+  void anOwnerWhoSharesTheMatrixAccountKeepsLevelAndMembership(Action action) {
+    var chat = givenARaise(action, 0, null);
+    var third = new Consultant();
+    third.setId("third");
+    third.setTenantId(41L);
+    third.setMatrixUserId(MEMBER);
+    chat.setChatOwner(third);
+
+    service.retry(1L);
+
+    verify(tasks).delete(task);
+    verify(matrix, never()).lowerOwnPowerLevel(any(), any(), anyInt());
+    verify(membership, never()).removeMemberFromRoomAndConfirm(any(), any());
+  }
+
+  /** The second attempt gave the circle to somebody else: the first person still goes back. */
+  @Test
+  void anotherNewOwnerDoesNotStopTheLoweringOfTheFirst() {
+    var chat = givenARaise(Action.RESTORE_LEVEL, 0, null);
+    var third = new Consultant();
+    third.setId("third");
+    third.setTenantId(41L);
+    chat.setChatOwner(third);
+    when(matrix.lowerOwnPowerLevel("!new:matrix", MEMBER, 0)).thenReturn(true);
+
+    service.retry(1L);
+
+    verify(tasks).delete(task);
+  }
+
+  @Test
+  void aModeratorNamedMeanwhileKeepsTheModeratorLevel() {
+    givenARaise(Action.RESTORE_LEVEL, 0, GroupChatParticipant.ParticipantRole.CO_MODERATOR);
+    when(matrix.lowerOwnPowerLevel("!new:matrix", MEMBER, 50)).thenReturn(true);
+
+    service.retry(1L);
+
+    verify(matrix).lowerOwnPowerLevel("!new:matrix", MEMBER, 50);
+    verify(tasks).delete(task);
+  }
+
+  @Test
+  void aNewcomerIsLoweredBeforeTheyAreRemoved() {
+    givenARaise(Action.REMOVE_MEMBER, 0, null);
+    when(matrix.lowerOwnPowerLevel("!new:matrix", MEMBER, 0)).thenReturn(true);
+    when(membership.removeMemberFromRoomAndConfirm("!new:matrix", MEMBER)).thenReturn(true);
+
+    service.retry(1L);
+
+    var order = inOrder(matrix, membership, tasks);
+    order.verify(matrix).lowerOwnPowerLevel("!new:matrix", MEMBER, 0);
+    order.verify(membership).removeMemberFromRoomAndConfirm("!new:matrix", MEMBER);
+    order.verify(tasks).delete(task);
+  }
+
+  /** Raised and invited, but the join failed: only a joined member can lower themselves. */
+  @Test
+  void aNewcomerWhoNeverJoined_joinsToGiveTheLevelBack() {
+    givenARaise(Action.REMOVE_MEMBER, 0, null);
+    var joined = new java.util.concurrent.atomic.AtomicBoolean();
+    when(matrix.lowerOwnPowerLevel("!new:matrix", MEMBER, 0)).thenAnswer(call -> joined.get());
+    when(matrix.loginAsUserAccessToken(MEMBER)).thenReturn("token");
+    when(matrix.joinRoom("!new:matrix", "token"))
+        .thenAnswer(
+            call -> {
+              joined.set(true);
+              return true;
+            });
+    when(membership.removeMemberFromRoomAndConfirm("!new:matrix", MEMBER)).thenReturn(true);
+
+    service.retry(1L);
+
+    var order = inOrder(matrix, membership, tasks);
+    order.verify(matrix).lowerOwnPowerLevel("!new:matrix", MEMBER, 0);
+    order.verify(matrix).loginAsUserAccessToken(MEMBER);
+    order.verify(matrix).joinRoom("!new:matrix", "token");
+    order.verify(matrix).lowerOwnPowerLevel("!new:matrix", MEMBER, 0);
+    order.verify(membership).removeMemberFromRoomAndConfirm("!new:matrix", MEMBER);
+    order.verify(tasks).delete(task);
+  }
+
+  @Test
+  void aNewcomerWhoCannotBeLoweredIsNotRemovedYet() {
+    givenARaise(Action.REMOVE_MEMBER, 0, null);
+
+    service.retry(1L);
+
+    verify(membership, never()).removeMemberFromRoomAndConfirm(any(), any());
+    verify(tasks, never()).delete(task);
+    assertThat(task.getAttemptCount()).isEqualTo(1);
+  }
+
+  /** Took part meanwhile: they stay in the room, but not with the level of an owner. */
+  @Test
+  void aNewcomerWhoTakesPartMeanwhileIsLoweredAndStays() {
+    givenARaise(Action.REMOVE_MEMBER, 0, GroupChatParticipant.ParticipantRole.PARTICIPANT);
+    when(matrix.lowerOwnPowerLevel("!new:matrix", MEMBER, 0)).thenReturn(true);
+
+    service.retry(1L);
+
+    verify(tasks).delete(task);
+    verify(membership, never()).removeMemberFromRoomAndConfirm(any(), any());
+  }
+
+  private static final String MEMBER = "@colleague:matrix";
+
+  private Chat givenARaise(
+      Action action, int levelBefore, GroupChatParticipant.ParticipantRole role) {
+    var chat = new Chat();
+    chat.setId(7L);
+    chat.setChatOwner(owner);
+    chat.setMatrixRoomId("!new:matrix");
+    when(chats.findByIdForUpdate(7L)).thenReturn(Optional.of(chat));
+    when(chats.findByMatrixRoomIdForUpdate("!new:matrix")).thenReturn(Optional.of(chat));
+    when(consultants.findById("colleague")).thenReturn(Optional.of(colleague()));
+    when(participants.findBySeriesIdAndConsultantIdForUpdate(7L, "colleague"))
+        .thenReturn(
+            Optional.ofNullable(role).map(r -> GroupChatParticipant.builder().role(r).build()));
+    task.setAction(action);
+    task.setConsultantId("colleague");
+    task.setMemberId(MEMBER);
+    task.setPowerLevel(levelBefore);
+    return chat;
+  }
+
+  private static Consultant colleague() {
+    var colleague = new Consultant();
+    colleague.setId("colleague");
+    colleague.setTenantId(41L);
+    colleague.setMatrixUserId(MEMBER);
+    return colleague;
+  }
+
   @Test
   void ownerLockUsesTechnicalTenantOnlyForLookupAndRestoresCaller() {
     TenantContext.setCurrentTenant(7L);
@@ -167,6 +333,56 @@ class GroupChatMatrixCleanupServiceTest {
     locks.verify(consultants).findPictureOwnerForUpdate("owner");
     locks.verify(chats).findByIdForUpdate(7L);
     locks.verify(entityManager).refresh(group, LockModeType.PESSIMISTIC_WRITE);
+  }
+
+  @Test
+  void theUndeletedLockTakesTheOwnerThenTheChatAndReturnsItsCommittedState() {
+    var group = chat(7L);
+    when(chats.findByIdForUpdate(7L)).thenReturn(Optional.of(group));
+
+    org.assertj.core.api.Assertions.assertThat(service.lockUndeleted(group)).isSameAs(group);
+
+    var locks = inOrder(consultants, chats, entityManager);
+    locks.verify(consultants).findPictureOwnerForUpdate("owner");
+    locks.verify(chats).findByIdForUpdate(7L);
+    locks.verify(entityManager).refresh(group, LockModeType.PESSIMISTIC_WRITE);
+  }
+
+  @Test
+  void theUndeletedLockRefusesACircleDeletedBeforeTheLock() {
+    var group = chat(7L);
+    when(chats.findByIdForUpdate(7L)).thenReturn(Optional.of(group));
+    doAnswer(
+            invocation -> {
+              group.setDeletionDueAt(java.time.LocalDateTime.now().plusDays(1));
+              return null;
+            })
+        .when(entityManager)
+        .refresh(group, LockModeType.PESSIMISTIC_WRITE);
+
+    assertThatThrownBy(() -> service.lockUndeleted(group))
+        .isInstanceOf(
+            de.caritas.cob.userservice.api.exception.httpresponses
+                .CustomValidationHttpStatusException.class);
+  }
+
+  /** #2019: the roster of a circle that was deleted before the lock is not changed any more. */
+  @Test
+  void groupLockRejectsACircleDeletedBeforeTheLock() {
+    var group = chat(7L);
+    when(chats.findByIdForUpdate(7L)).thenReturn(Optional.of(group));
+    doAnswer(
+            invocation -> {
+              group.setDeletionDueAt(java.time.LocalDateTime.now().plusDays(1));
+              return null;
+            })
+        .when(entityManager)
+        .refresh(group, LockModeType.PESSIMISTIC_WRITE);
+
+    assertThatThrownBy(() -> service.lockGroup(group))
+        .isInstanceOf(
+            de.caritas.cob.userservice.api.exception.httpresponses
+                .CustomValidationHttpStatusException.class);
   }
 
   @ParameterizedTest(name = "{0}")

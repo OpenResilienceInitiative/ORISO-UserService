@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+  xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog https://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+  <!-- Nullable without backfill: an older held row reads as "delivery unclear". -->
+  <changeSet id="20261222-dpa-admin-notice-handoff-1624" author="oriso">
+    <preConditions onFail="MARK_RAN" onError="HALT">
+      <not>
+        <columnExists tableName="dpa_signed_notice" columnName="admin_handoff_at"/>
+      </not>
+    </preConditions>
+    <addColumn tableName="dpa_signed_notice">
+      <column name="admin_handoff_at" type="DATETIME(6)"/>
+    </addColumn>
+    <rollback>
+      <dropColumn tableName="dpa_signed_notice" columnName="admin_handoff_at"/>
+    </rollback>
+  </changeSet>
+
+  <changeSet id="20261222-dpa-admin-notice-held-reason-1624" author="oriso">
+    <preConditions onFail="MARK_RAN" onError="HALT">
+      <not>
+        <columnExists tableName="dpa_signed_notice" columnName="admin_held_reason"/>
+      </not>
+    </preConditions>
+    <addColumn tableName="dpa_signed_notice">
+      <column name="admin_held_reason" type="VARCHAR(32)"/>
+    </addColumn>
+    <rollback>
+      <dropColumn tableName="dpa_signed_notice" columnName="admin_held_reason"/>
+    </rollback>
+  </changeSet>
+</databaseChangeLog>

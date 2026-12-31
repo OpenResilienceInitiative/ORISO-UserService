@@ -29,3 +29,17 @@ Source/API regressions and local database roundtrips are separate from merged de
 `CASE_HANDOVER_GRANTED` Matrix system messages retain their existing display name and localized description. New events also carry a `handover` object with the saved positive `requestId`, `clientConsent` (`NONE`, `OPT_IN`, `OPT_OUT`), and `accessType` (`TAKEOVER`, `CO_ACCESS`). This is captured from the granted request when the server emits the event; the client never reconstructs a past policy from current tenant settings. No internal reason, explanation, or policy authority is included.
 
 The NONE explanation is passive and optional, with no request controls and no automatic notification invitation. Completed takeover copy remains completed takeover copy. Legacy events or invalid/missing metadata retain the description-only rendering. A manual notification shortcut respects the conversation-type channel permissions and opens the existing independent setup message.
+
+## Effective consent rule (acceptance notice)
+
+The acceptance notice in the counselling app does not work out the rule itself. It reads it.
+
+```text
+GET /users/sessions/{sessionId}/case-handover/consent-rule   (also /service/users/...)
+200: {"sessionId": 123, "rule": "ASK_BEFORE_ACCESS|INFORM|ALWAYS_ASK|TEAM_COUNSELLING|NO_ADDITIONAL_ACCESS",
+      "someAccessWithoutAsking": true|false}
+Same owner, tenant and modality checks as the preference. 503: nothing is guessed.
+Order: Teamberatung case; case handover not offered (Traeger master off, centre model, no allowed
+reason); saved personal choice; strictest consent mode among enabled reasons that allow access.
+The Platform -> Traeger values arrive already resolved in the TenantService policy.
+```

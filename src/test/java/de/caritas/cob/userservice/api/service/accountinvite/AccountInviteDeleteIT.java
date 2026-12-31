@@ -277,7 +277,7 @@ class AccountInviteDeleteIT {
     verify(agencyIdAllocationClient, times(1)).release(NEW_AGENCY);
   }
 
-  // --- helpers ----------------------------------------------------------------------------------
+  // helpers
 
   private AccountInvite reload(AccountInvite invite) {
     return accountInviteRepository.findById(invite.getId()).orElseThrow();

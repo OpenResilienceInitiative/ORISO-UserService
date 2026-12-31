@@ -2,6 +2,7 @@ package de.caritas.cob.userservice.api.workflow.deactivate.service;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
@@ -23,7 +24,11 @@ import de.caritas.cob.userservice.api.model.Session.RegistrationType;
 import de.caritas.cob.userservice.api.model.Session.SessionStatus;
 import de.caritas.cob.userservice.api.model.User;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
+import de.caritas.cob.userservice.api.service.deletionsettings.SettingTimeline;
 import de.caritas.cob.userservice.api.service.livechat.LiveChatAccountClaimService;
+import de.caritas.cob.userservice.api.service.livechat.LiveChatPeriods;
+import de.caritas.cob.userservice.api.service.livechat.LiveChatSchedule;
+import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
@@ -39,7 +44,6 @@ import org.junit.jupiter.params.provider.EnumSource;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
-import org.springframework.test.util.ReflectionTestUtils;
 
 @ExtendWith(MockitoExtension.class)
 class DeactivateAnonymousUserServiceTest {
@@ -52,15 +56,22 @@ class DeactivateAnonymousUserServiceTest {
 
   @Mock private ActionsRegistry actionsRegistry;
   @Mock private LiveChatAccountClaimService claims;
+  @Mock private LiveChatPeriods liveChatPeriods;
 
   private final ActionCommandMockProvider commandMockProvider = new ActionCommandMockProvider();
 
   @BeforeEach
   public void setUp() {
-    ReflectionTestUtils.setField(
-        deactivateAnonymousUserService, "deactivatePeriodMinutes", DEACTIVATE_PERIOD_MINUTES);
+    // Due exactly after the period: the minute the job runs early is added here.
+    lenient()
+        .when(liveChatPeriods.end())
+        .thenAnswer(
+            call ->
+                new LiveChatSchedule(
+                    SettingTimeline.always(Duration.ofMinutes(DEACTIVATE_PERIOD_MINUTES + 1)),
+                    LocalDateTime.now()));
     ensureSessionActionMocks();
-    lenient().when(claims.claimCleanup(anyString())).thenReturn(true);
+    lenient().when(claims.claimCleanup(anyString(), any())).thenReturn(true);
   }
 
   @SuppressWarnings("unchecked")
@@ -260,7 +271,7 @@ class DeactivateAnonymousUserServiceTest {
     var user = createUserWithSingleSession(LocalDateTime.now().minusDays(2));
     when(sessionRepository.findLiveChatSessionsByStatusIn(any(), any()))
         .thenReturn(new ArrayList<>(user.getSessions()));
-    when(claims.claimCleanup("user id")).thenReturn(false);
+    when(claims.claimCleanup(eq("user id"), any())).thenReturn(false);
     var action = mock(DeactivateKeycloakUserActionCommand.class);
     when(actionsRegistry.buildContainerForType(User.class))
         .thenReturn(new ActionContainer<>(Set.of(action)));
@@ -269,6 +280,54 @@ class DeactivateAnonymousUserServiceTest {
     deactivateAnonymousUserService.deactivateStaleAnonymousUsers();
     verify(action, never()).execute(any());
     verifyNoSessionDeactivationActionsExecuted();
+  }
+
+  @Test
+  void endsTheStaleLiveChatOfAKeptAccountWithoutDeactivatingTheAccount() {
+    var user = createUserWithSingleSession(LocalDateTime.now().minusDays(2));
+    var chat = user.getSessions().iterator().next();
+    var written =
+        createSessionForUser(user, LocalDateTime.now().minusDays(2), SessionStatus.IN_PROGRESS);
+    written.setId(99L);
+    written.setRegistrationType(RegistrationType.REGISTERED);
+    when(sessionRepository.findLiveChatSessionsByStatusIn(any(), any()))
+        .thenReturn(List.of(chat, written));
+    when(claims.claimCleanup(eq("user id"), any())).thenReturn(false);
+    when(claims.accountWasKept("user id")).thenReturn(true);
+    var action = mock(DeactivateKeycloakUserActionCommand.class);
+    when(actionsRegistry.buildContainerForType(User.class))
+        .thenReturn(new ActionContainer<>(Set.of(action)));
+    when(actionsRegistry.buildContainerForType(Session.class))
+        .thenReturn(commandMockProvider.getActionContainer(Session.class));
+
+    deactivateAnonymousUserService.deactivateStaleAnonymousUsers();
+
+    verify(action, never()).execute(any());
+    var end = commandMockProvider.getActionMock(DeactivateSessionActionCommand.class);
+    verify(end).execute(chat);
+    verify(end, never()).execute(written);
+  }
+
+  @Test
+  void endsTheStaleLiveChatOfSomebodyCounselledElsewhereWithoutLockingTheLogin() {
+    // An older registration that counts as a live chat; the person is counselled elsewhere too.
+    var user = createUserWithSingleSession(LocalDateTime.now().minusDays(2));
+    var chat = user.getSessions().iterator().next();
+    chat.setRegistrationType(RegistrationType.REGISTERED);
+    chat.setAnonymousStyle(true);
+    when(sessionRepository.findLiveChatSessionsByStatusIn(any(), any())).thenReturn(List.of(chat));
+    when(claims.claimCleanup(eq("user id"), any())).thenReturn(false);
+    when(claims.keepsLoginForOtherCounselling(eq("user id"), any())).thenReturn(true);
+    var action = mock(DeactivateKeycloakUserActionCommand.class);
+    when(actionsRegistry.buildContainerForType(User.class))
+        .thenReturn(new ActionContainer<>(Set.of(action)));
+    when(actionsRegistry.buildContainerForType(Session.class))
+        .thenReturn(commandMockProvider.getActionContainer(Session.class));
+
+    deactivateAnonymousUserService.deactivateStaleAnonymousUsers();
+
+    verify(action, never()).execute(any());
+    verify(commandMockProvider.getActionMock(DeactivateSessionActionCommand.class)).execute(chat);
   }
 
   private enum OverdueDeactivationScenario {

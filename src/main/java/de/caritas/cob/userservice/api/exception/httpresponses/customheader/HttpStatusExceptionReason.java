@@ -99,6 +99,22 @@ public enum HttpStatusExceptionReason {
   INTERNAL_CHAT_NOT_INVITABLE,
   /** The session of a members-only chat ends with its chat; stop the chat instead. */
   MEMBERS_ONLY_CHAT_STOP_REQUIRED,
+  /**
+   * The advice seeker deleted this chat: it waits read-only in the archive and only the advice
+   * seeker can take it back out (ADR-049 D3).
+   */
+  SESSION_DELETION_PENDING,
+  /**
+   * 409 - the owner deleted this self-help circle: its dates are cancelled and it waits read-only
+   * in the archive until it is deleted (ORISO-Frontend#2730, ADR-049). Nothing brings it back.
+   */
+  GROUP_CHAT_DELETION_PENDING,
+  /** 502 - a deleted chat's Matrix room could not be closed for writing; nothing was deleted. */
+  MATRIX_ROOM_NOT_CLOSED,
+  /** 502 - an undo could not open the Matrix room again; the deletion stays pending. */
+  MATRIX_ROOM_NOT_REOPENED,
+  /** The advice seeker's account is deleted: the chat stays read-only and cannot be restored. */
+  ACCOUNT_DELETED,
   /** The case owner changed after the case handover request or offer was created. */
   CASE_OWNER_CHANGED,
   /** A moderator banned the caller from this group chat; joining again is refused. */
@@ -186,5 +202,42 @@ public enum HttpStatusExceptionReason {
    * ORISO-Admin#940: the e-mail second factor is active and sends its codes to the account's e-mail
    * address. Changing or removing the address needs DELETE /users/2fa first.
    */
-  EMAIL_SECOND_FACTOR_ACTIVE
+  EMAIL_SECOND_FACTOR_ACTIVE,
+  /**
+   * ORISO-Frontend#3068: the counselling centre has not published its own privacy policy, imprint
+   * and consent text, so it takes no new counselling. Counselling that already began continues.
+   */
+  CENTRE_LEGAL_TEXTS_MISSING,
+  /**
+   * ORISO-Frontend#3138: every centre through which the counsellor could accept this live chat is
+   * switched inactive, so it takes no new counselling.
+   */
+  CENTRE_INACTIVE,
+  /**
+   * ORISO-Helm#99: the ALTCHA solution for a live-chat entry or registration is missing, wrong,
+   * expired or already used. Nothing was created; the client may retry with a fresh challenge.
+   */
+  BOT_CHECK_FAILED,
+  /**
+   * ORISO-Frontend#2974: the counsellor owns self-help circles or team chats and the request does
+   * not say what happens to exactly these circles, or was confirmed under another platform setting.
+   * Nothing was deleted; the client reads the circles again and asks.
+   */
+  CIRCLE_DECISION_REQUIRED,
+  /**
+   * ORISO-Frontend#2974: the platform requires a new owner for every self-help circle and team
+   * chat, so the account cannot be deleted together with one.
+   */
+  CIRCLE_TAKEOVER_REQUIRED,
+  /**
+   * ORISO-Frontend#2974: the chosen person cannot own the circle: not an active counsellor of one
+   * of its counselling centres, no participant of a private team chat, or outside the caller's
+   * reach.
+   */
+  CIRCLE_NEW_OWNER_NOT_ELIGIBLE,
+  /**
+   * ORISO-Frontend#2974: the chat server did not make the chosen person the owner of the circle's
+   * room. Nothing was deleted or moved; the request can be repeated.
+   */
+  CIRCLE_TAKEOVER_FAILED
 }

@@ -72,7 +72,8 @@ class AgencyInviteLinkContextHttpTest {
             callShareLinks,
             null,
             null,
-            guestAccountModes);
+            guestAccountModes,
+            mock(de.caritas.cob.userservice.api.service.botprotection.AltchaService.class));
     when(temporaryAccountSettings.current())
         .thenReturn(
             new de.caritas.cob.userservice.api.service.temporaryaccount

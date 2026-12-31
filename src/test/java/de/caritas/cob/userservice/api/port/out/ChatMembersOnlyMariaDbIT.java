@@ -32,6 +32,7 @@ import de.caritas.cob.userservice.api.service.chat.GroupChatConsultantAccess;
 import de.caritas.cob.userservice.api.service.chat.GroupChatInviteTokenService;
 import de.caritas.cob.userservice.api.service.chat.InternalGroupChatRecipientScopeResolver;
 import de.caritas.cob.userservice.api.service.chat.MembersOnlyChatAccess;
+import de.caritas.cob.userservice.api.service.livechat.LiveChatAcceptance;
 import de.caritas.cob.userservice.api.service.matrix.MatrixRoomMembershipProvider;
 import de.caritas.cob.userservice.api.service.session.SessionService;
 import de.caritas.cob.userservice.api.service.session.SessionSupervisionMarkerService;
@@ -682,7 +683,8 @@ class ChatMembersOnlyMariaDbIT {
         new MembersOnlyChatAccess(chats, participants),
         mock(CalendarRoomAccess.class),
         tokens,
-        new ConsultantDisplayNameResolver());
+        new ConsultantDisplayNameResolver(),
+        de.caritas.cob.userservice.api.service.chat.CrossTraegerNamesFixture.unrestricted());
   }
 
   private ConsultantDataFacade nameFacade() {
@@ -822,7 +824,10 @@ class ChatMembersOnlyMariaDbIT {
         owner,
         colleague);
     var reader =
-        new ConsultantSessionReader(sessionLists, new MembersOnlyChatAccess(chats, participants));
+        new ConsultantSessionReader(
+            sessionLists,
+            new MembersOnlyChatAccess(chats, participants),
+            de.caritas.cob.userservice.api.service.chat.CrossTraegerNamesFixture.unrestricted());
     var tokens = mock(GroupChatInviteTokenService.class);
     var chatEnricher =
         new ConsultantChatEnricher(
@@ -835,7 +840,8 @@ class ChatMembersOnlyMariaDbIT {
             reader,
             mock(ConsultantSessionEnricher.class),
             chatEnricher,
-            mock(SessionSupervisionMarkerService.class));
+            mock(SessionSupervisionMarkerService.class),
+            mock(LiveChatAcceptance.class));
     var facade = new SessionListFacade(mock(UserSessionListService.class), service);
 
     var page =

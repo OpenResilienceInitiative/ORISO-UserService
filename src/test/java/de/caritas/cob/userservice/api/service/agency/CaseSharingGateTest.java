@@ -251,7 +251,7 @@ class CaseSharingGateTest {
     assertThat(gate.modelForNewCase(5L, 1L, false)).isNull();
     assertThat(gate.modelForNewCase(5L, 1L, false)).isEqualTo(CaseSharingModel.NONE);
     assertThat(gate.modelForNewCase(5L, 1L, false)).isEqualTo(CaseSharingModel.NONE);
-    assertThat(gate.modelForNewCase(null, 1L, false)).isEqualTo(CaseSharingModel.NONE);
+    assertThat(gate.modelForNewCase((Long) null, 1L, false)).isEqualTo(CaseSharingModel.NONE);
   }
 
   private void requireMailberatung() {

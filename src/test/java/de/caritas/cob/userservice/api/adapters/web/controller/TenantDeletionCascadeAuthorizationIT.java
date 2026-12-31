@@ -114,6 +114,28 @@ class TenantDeletionCascadeAuthorizationIT {
     verifyNoInteractions(cascadeService);
   }
 
+  /**
+   * Spring converts more than plain digits to a number, so the handler would still receive 121. The
+   * platform-only rule has to hold for every spelling, not fall through to the /useradmin/**
+   * catch-all that any user admin passes.
+   */
+  @ParameterizedTest
+  @ValueSource(strings = {"+121", "0x79", "0X79", "#79", "\u0661\u0662\u0661"})
+  void userAdminCannotSidestepTheRuleWithAnotherSpellingOfTheId(String tenantId) throws Exception {
+    mvc.perform(
+            post("/useradmin/tenants/{tenantId}/deletion", tenantId)
+                .with(csrf())
+                .with(caller(HUMAN_APP, TRAEGER, "user-admin", "agency-admin")))
+        .andExpect(status().isForbidden());
+    mvc.perform(
+            post("/service/useradmin/tenants/{tenantId}/deletion", tenantId)
+                .with(csrf())
+                .with(caller(HUMAN_APP, TRAEGER, "user-admin", "agency-admin")))
+        .andExpect(status().isForbidden());
+
+    verifyNoInteractions(cascadeService);
+  }
+
   @Test
   void unauthenticatedRequestIsRejected() throws Exception {
     mvc.perform(post(PATH).with(csrf()).header("tenantId", TRAEGER))

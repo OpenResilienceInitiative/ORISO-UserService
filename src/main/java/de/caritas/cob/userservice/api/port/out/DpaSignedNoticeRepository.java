@@ -1,8 +1,10 @@
 package de.caritas.cob.userservice.api.port.out;
 
 import de.caritas.cob.userservice.api.model.DpaSignedNotice;
+import de.caritas.cob.userservice.api.model.DpaSignedNotice.NoticeRole;
 import jakarta.persistence.LockModeType;
 import java.time.LocalDateTime;
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 import org.springframework.data.domain.Pageable;
@@ -91,4 +93,30 @@ public interface DpaSignedNoticeRepository extends JpaRepository<DpaSignedNotice
       """)
   Optional<DpaSignedNotice> lockAdminPreparation(
       @Param("id") long id, @Param("reservedUntil") LocalDateTime reservedUntil);
+
+  List<DpaSignedNotice> findByNoticeRoleAndTenantIdInOrderByIdDesc(
+      NoticeRole role, Collection<Long> tenantIds);
+
+  /** Locks an unsent ADMIN row nobody is sending: no next attempt, no handoff since the cutoff. */
+  @Lock(LockModeType.PESSIMISTIC_WRITE)
+  @Query(
+      """
+      select n from DpaSignedNotice n
+      where n.id = :id and n.noticeRole = ADMIN and n.sentAt is null
+        and n.adminNextAttemptAt is null
+        and (n.adminHandoffAt is null or n.adminHandoffAt <= :handoffBefore)
+      """)
+  Optional<DpaSignedNotice> lockHeldAdminNotice(
+      @Param("id") long id, @Param("handoffBefore") LocalDateTime handoffBefore);
+
+  /** Locks the row only while this exact handoff still owns it. */
+  @Lock(LockModeType.PESSIMISTIC_WRITE)
+  @Query(
+      """
+      select n from DpaSignedNotice n
+      where n.id = :id and n.noticeRole = ADMIN and n.sentAt is null
+        and n.adminNextAttemptAt is null and n.adminHandoffAt = :handoffAt
+      """)
+  Optional<DpaSignedNotice> lockAdminHandoff(
+      @Param("id") long id, @Param("handoffAt") LocalDateTime handoffAt);
 }

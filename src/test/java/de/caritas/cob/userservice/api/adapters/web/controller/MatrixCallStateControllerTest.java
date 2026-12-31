@@ -91,7 +91,10 @@ class MatrixCallStateControllerTest {
                         org.mockito.Mockito.mock(
                             de.caritas.cob.userservice.api.service.matrix.SessionCallRevival.class),
                         new de.caritas.cob.userservice.api.service.matrix
-                            .RecordingTransactionManager()),
+                            .RecordingTransactionManager(),
+                        org.mockito.Mockito.mock(
+                            de.caritas.cob.userservice.api.service.matrix.MatrixCallLifecycleService
+                                .class)),
                     callGuests,
                     org.mockito.Mockito.mock(
                         de.caritas.cob.userservice.api.service.matrix.MatrixCallObservationService

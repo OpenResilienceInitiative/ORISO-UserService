@@ -45,7 +45,7 @@ class AdminAgencyRelationServiceTest {
 
   @Mock private AdminScope adminScope;
 
-  // ─── createAdminAgencyRelation ────────────────────────────────────────────
+  // createAdminAgencyRelation
 
   @Test
   void createAdminAgencyRelation_Should_DelegateToCreateService() {
@@ -57,7 +57,7 @@ class AdminAgencyRelationServiceTest {
     verify(createAdminAgencyRelationService).create("admin1", dto);
   }
 
-  // ─── deleteAdminAgencyRelation ────────────────────────────────────────────
+  // deleteAdminAgencyRelation
 
   @Test
   void deleteAdminAgencyRelation_Should_ThrowException_When_RelationNotFound() {
@@ -80,7 +80,7 @@ class AdminAgencyRelationServiceTest {
     verify(adminAgencyRepository).deleteByAdminIdAndAgencyId("admin1", 5L);
   }
 
-  // ─── synchronizeAdminAgenciesRelation ────────────────────────────────────
+  // synchronizeAdminAgenciesRelation
 
   @Test
   void synchronizeAdminAgenciesRelation_Should_DelegateToSynchronizeService() {
@@ -92,7 +92,7 @@ class AdminAgencyRelationServiceTest {
     verify(synchronizeAdminAgencyRelation).synchronizeAdminAgenciesRelation("admin1", dtos);
   }
 
-  // ─── caller scope ─────────────────────────────────────────────────────────
+  // caller scope
 
   @Test
   void createAdminAgencyRelation_Should_NotCreate_When_ScopeDenies() {
@@ -166,7 +166,7 @@ class AdminAgencyRelationServiceTest {
     assertCheckedAgencies(Set.of(7L), Set.of(5L));
   }
 
-  // ─── appendAgenciesForAdmins ──────────────────────────────────────────────
+  // appendAgenciesForAdmins
 
   @Test
   void appendAgenciesForAdmins_Should_DoNothing_When_AdminsSetIsEmpty() {
@@ -279,7 +279,7 @@ class AdminAgencyRelationServiceTest {
     assertThat(admin.getAgencies()).isEmpty();
   }
 
-  // ─── helpers ──────────────────────────────────────────────────────────────
+  // helpers
 
   private void givenExistingAgencies(Long... agencyIds) {
     when(adminAgencyRepository.findByAdminId("admin1"))

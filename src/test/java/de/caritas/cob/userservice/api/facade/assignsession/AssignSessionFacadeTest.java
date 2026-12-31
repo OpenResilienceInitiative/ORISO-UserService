@@ -35,6 +35,8 @@ class AssignSessionFacadeTest {
   de.caritas.cob.userservice.api.service.session.TeamSessionReadOnlyService teamSessionReadOnly;
 
   @Mock SessionService sessionService;
+  @Mock de.caritas.cob.userservice.api.service.SessionOwnerLock ownerWrites;
+  @Mock java.util.function.BooleanSupplier promotion;
   @Mock EmailNotificationFacade emailNotificationFacade;
   @Mock AuthenticatedUser authenticatedUser;
   @Mock SessionToConsultantVerifier sessionToConsultantVerifier;
@@ -49,6 +51,9 @@ class AssignSessionFacadeTest {
 
   @BeforeEach
   void setUp() {
+    when(sessionAssignmentChatGateway.prepareAssignment(session, consultantToAssign))
+        .thenReturn(promotion);
+    when(ownerWrites.runIfCurrent(session, promotion)).thenReturn(true);
     when(session.getId()).thenReturn(42L);
     when(session.getStatus()).thenReturn(SessionStatus.IN_PROGRESS);
     when(session.getMatrixRoomId()).thenReturn(ROOM_ID);
@@ -71,12 +76,13 @@ class AssignSessionFacadeTest {
   void assignSessionPreparesMatrixMembershipBeforePersistingTheAssignment() {
     assignSessionFacade.assignSession(session, consultantToAssign, authenticatedConsultant);
 
-    var order = inOrder(sessionAssignmentChatGateway, sessionService);
+    var order = inOrder(sessionAssignmentChatGateway, sessionService, ownerWrites);
     order.verify(sessionAssignmentChatGateway).prepareAssignment(session, consultantToAssign);
     order
         .verify(sessionService)
         .updateConsultantAndStatusForSession(
             session, consultantToAssign, SessionStatus.IN_PROGRESS);
+    order.verify(ownerWrites).runIfCurrent(session, promotion);
   }
 
   @Test

@@ -46,11 +46,13 @@ public class HttpTenantFilter extends OncePerRequestFilter {
               "(/service)?/users/askers/new",
               "(/service)?/users/magic-link/(request|consume)",
               "(/service)?/users/password-reset/(request|confirm)",
+              "(/service)?/users/account/deletion/restore",
               // Token-owned routes enforce operational admission before creating ordinary work;
               // read, existing-account setup and second-factor resume must remain possible.
               "(/service)?/users/account-invites/[^/]+(/(accept|setup|onboarding(/(register|two-factor(/email)?|dpa-forward|dpa-mail-preview))?))?",
               "(/service)?/users/invitelinks/[^/]+/(context|redeem)",
               "(/service)?/users/identity-suggestions",
+              "(/service)?/users/altcha/challenge",
               // Calendar subscription feed: a calendar app sends neither token nor tenant; the
               // signed feed id settles whose calendar it is (CalendarFeedService).
               "(/service)?/users/calendar/feed/[^/]+/[^/]+\\.ics",

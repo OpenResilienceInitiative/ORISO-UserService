@@ -92,7 +92,8 @@ class ChatListServiceTest {
             new MembersOnlyChatAccess(chatRepository, groupChatParticipantRepository),
             calendarAccess,
             groupChatInviteTokenService,
-            new ConsultantDisplayNameResolver());
+            new ConsultantDisplayNameResolver(),
+            de.caritas.cob.userservice.api.service.chat.CrossTraegerNamesFixture.unrestricted());
     lenient()
         .when(chatAgencyRepository.findAgencyIdsByChatIds(Mockito.anyList()))
         .thenAnswer(

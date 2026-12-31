@@ -87,11 +87,19 @@ class IndividualCounsellingDpaGateIT {
   @MockitoBean private de.caritas.cob.userservice.api.adapters.matrix.MatrixSynapseService matrix;
   @Autowired private de.caritas.cob.userservice.api.port.out.UserRepository users;
   @Autowired private de.caritas.cob.userservice.api.port.out.ConsultantRepository consultants;
+
+  @Autowired
+  private de.caritas.cob.userservice.api.port.out.ConsultantTopicRepository consultantTopics;
+
+  @Autowired private de.caritas.cob.userservice.api.port.out.AgencyInviteLinkRepository inviteLinks;
+
   private MockRestServiceServer downstream;
   private String anonymousIdentityId;
   private boolean refuseIdentityProvisioning;
   private boolean requireTechnicalOwnerHeader;
   private long agencyTenant = SERVING_TENANT;
+  private String agencyTopics = "[]";
+  private final List<Runnable> cleanups = new java.util.ArrayList<>();
   private int ownerStatus = 200;
   private final java.util.concurrent.atomic.AtomicInteger ownerReads =
       new java.util.concurrent.atomic.AtomicInteger();
@@ -181,7 +189,9 @@ class IndividualCounsellingDpaGateIT {
                 return withSuccess(
                         "[{\"id\":410,\"tenantId\":"
                             + agencyTenant
-                            + ",\"consultingType\":1,\"teamAgency\":false,\"topicIds\":[]}]",
+                            + ",\"consultingType\":1,\"teamAgency\":false,\"topicIds\":"
+                            + agencyTopics
+                            + "}]",
                         MediaType.APPLICATION_JSON)
                     .createResponse(request);
               }
@@ -193,7 +203,7 @@ class IndividualCounsellingDpaGateIT {
               }
               if (path.equals("/tenant/public/single") || path.equals("/tenant/public/id/41")) {
                 return withSuccess(
-                        "{\"id\":41,\"settings\":{\"tenantAdminControls\":{\"chatRecoverySettings\":{\"asker\":\"RECOVERY_KEY\",\"consultant\":\"RECOVERY_KEY\",\"revision\":0}}}}",
+                        "{\"id\":41,\"settings\":{\"tenantAdminControls\":{\"chatRecoverySettings\":{\"asker\":\"RECOVERY_KEY\",\"consultant\":\"RECOVERY_KEY\",\"revision\":0},\"accountInactivitySettings\":{\"askerMonths\":6,\"consultantMonths\":6,\"otherMonths\":6,\"revision\":0}}}}",
                         MediaType.APPLICATION_JSON)
                     .createResponse(request);
               }
@@ -241,6 +251,7 @@ class IndividualCounsellingDpaGateIT {
                 users.delete(user);
               });
     }
+    cleanups.forEach(Runnable::run);
     fixtures.removeAll();
     if (downstream != null) downstream.reset();
   }
@@ -455,6 +466,78 @@ class IndividualCounsellingDpaGateIT {
     org.junit.jupiter.api.Assertions.assertEquals(403, result.statusCode(), result.body());
     org.junit.jupiter.api.Assertions.assertTrue(
         result.body().contains("DPA_NEW_COUNSELLING_NOT_ALLOWED"), result.body());
+  }
+
+  @Test
+  void aLiveChatGuestEntersWhenAnotherOrganisationMayServeTheTopic() throws Exception {
+    // ORISO-Frontend#3076: the link's organisation (41) has not signed, the serving one (42) has.
+    otherTenantGate = "{\"dpaPublished\":true,\"dpaSigned\":true}";
+
+    var result = redeemLiveChatLinkServedBy(42);
+
+    org.junit.jupiter.api.Assertions.assertEquals(200, result.statusCode(), result.body());
+    org.junit.jupiter.api.Assertions.assertTrue(users.findById(anonymousIdentityId).isPresent());
+  }
+
+  @Test
+  void aLiveChatGuestIsRefusedWhenNoServingOrganisationMayTakeNewCounselling() throws Exception {
+    // The signature of the link's organisation (41) does not stand in for the serving one (42).
+    gate = "{\"dpaPublished\":true,\"dpaSigned\":true}";
+
+    var result = redeemLiveChatLinkServedBy(42);
+
+    org.junit.jupiter.api.Assertions.assertEquals(403, result.statusCode(), result.body());
+    org.junit.jupiter.api.Assertions.assertEquals(
+        "DPA_NEW_COUNSELLING_NOT_ALLOWED", result.headers().firstValue("X-Reason").orElse(""));
+    org.junit.jupiter.api.Assertions.assertTrue(users.findById(anonymousIdentityId).isEmpty());
+  }
+
+  /** A guest opens a link of organisation 41 whose topic one centre of {@code tenant} serves. */
+  private java.net.http.HttpResponse<String> redeemLiveChatLinkServedBy(long tenant)
+      throws Exception {
+    long topic = 20;
+    agencyTenant = tenant;
+    agencyTopics = "[" + topic + "]";
+    var served =
+        consultantTopics.save(
+            de.caritas.cob.userservice.api.model.ConsultantTopic.builder()
+                .consultant(fixtures.consultant(tenant, AGENCY))
+                .topicId(topic)
+                .agencyId(AGENCY)
+                .build());
+    cleanups.add(() -> consultantTopics.delete(served));
+    var link =
+        inviteLinks.save(
+            de.caritas.cob.userservice.api.model.AgencyInviteLink.builder()
+                .token("live-chat-" + java.util.UUID.randomUUID())
+                .tenantId(SERVING_TENANT)
+                .consultingTypeId(1)
+                .topicId(topic)
+                .linkKind("EXTERNAL_INBOUND")
+                .chatType("LIVE_CHAT")
+                .anonymity("FULL")
+                .createdByUserId("platform-admin")
+                .createDate(java.time.LocalDateTime.now())
+                .status("ACTIVE")
+                .build());
+    cleanups.add(() -> inviteLinks.delete(link));
+    var request =
+        java.net.http.HttpRequest.newBuilder(
+                java.net.URI.create(
+                    "http://localhost:"
+                        + port
+                        + "/users/invitelinks/"
+                        + link.getToken()
+                        + "/redeem"))
+            .header("Cookie", "CSRF-TOKEN=test")
+            .header("X-CSRF-Token", "test")
+            .header("Content-Type", "application/json")
+            .POST(
+                java.net.http.HttpRequest.BodyPublishers.ofString(
+                    "{\"username\":\"katze_sam_4821\"}"))
+            .build();
+    return java.net.http.HttpClient.newHttpClient()
+        .send(request, java.net.http.HttpResponse.BodyHandlers.ofString());
   }
 
   @Test

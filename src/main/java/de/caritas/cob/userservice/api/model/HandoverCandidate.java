@@ -21,6 +21,7 @@ public class HandoverCandidate implements SessionRoom {
   private final String consultantInternalDisplayName;
   private final String consultantFirstName;
   private final String consultantLastName;
+  private final Long consultantTenantId;
 
   public String getConsultantInternalDisplayNameOrRealName() {
     return Consultant.resolveInternalDisplayNameOrRealName(

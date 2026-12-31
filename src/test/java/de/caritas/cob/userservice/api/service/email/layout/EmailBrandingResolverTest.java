@@ -286,7 +286,7 @@ class EmailBrandingResolverTest {
         .hasMessageContaining("EMAIL_BRANDING_NAME");
   }
 
-  // --- logo -----------------------------------------------------------------------------
+  // logo
 
   @Test
   void resolve_Should_preferTheTenantLogo() {
@@ -546,7 +546,7 @@ class EmailBrandingResolverTest {
         .hasMessageContaining("app.base.url");
   }
 
-  // --- colour ---------------------------------------------------------------------------
+  // colour
 
   /**
    * The mail follows the product colour rule and nothing else (#914, final decision): the light
@@ -706,7 +706,7 @@ class EmailBrandingResolverTest {
     assertThat(resolver("").resolve(7L).accentColor()).isEqualTo("#1c4f8f");
   }
 
-  // --- degradation ----------------------------------------------------------------------
+  // degradation
 
   /** Tenant-admin invites are sent before the tenant exists — a 404 is normal, not an error. */
   @Test
@@ -797,7 +797,7 @@ class EmailBrandingResolverTest {
     org.mockito.Mockito.verify(tenantService).getPlatformTenantDataFresh();
   }
 
-  // --- footer ---------------------------------------------------------------------------
+  // footer
 
   @Test
   void resolve_Should_buildTheImprintAndPrivacyUrlsFromTheResolvedTenantsOwnBaseUrl() {
@@ -850,5 +850,50 @@ class EmailBrandingResolverTest {
 
     assertThat(branding.imprintUrl()).isEqualTo("https://app.example.org/impressum");
     assertThat(branding.privacyUrl()).isEqualTo("https://app.example.org/datenschutz");
+  }
+
+  // xhigh review of decision B: TenantService stores names HTML-encoded (InputSanitizer). The name
+  // now reaches mail subjects, so it is decoded once and kept on one line.
+  @Test
+  void resolveNotification_Should_decodeTheStoredTenantNameForSubjects() {
+    var resolved = tenant("Caritas &amp; Diakonie\r\nBcc: x", null);
+    resolved.setSubdomain("nord");
+    when(tenantService.getRestrictedTenantDataFresh(7L)).thenReturn(resolved);
+    when(tenantTemplateSupplier.getTenantBaseUrl(resolved))
+        .thenReturn("https://nord.app.oriso.org");
+    var subject = resolver("");
+    ReflectionTestUtils.setField(subject, "multitenancyEnabled", true);
+
+    assertThat(subject.resolveNotification(7L, "https://nord.app.oriso.org").brandName())
+        .isEqualTo("Caritas & Diakonie Bcc: x");
+  }
+
+  // Tenant names are stored HTML-encoded, so a line break arrives as "&#13;&#10;".
+  @Test
+  void resolveNotification_Should_dropEncodedLineBreaksAndBidiOverrides() {
+    var resolved = tenant("Cari\u202Etas&#13;&#10;Bcc: x\u0085\u2028abc", null);
+    resolved.setSubdomain("nord");
+    when(tenantService.getRestrictedTenantDataFresh(7L)).thenReturn(resolved);
+    when(tenantTemplateSupplier.getTenantBaseUrl(resolved))
+        .thenReturn("https://nord.app.oriso.org");
+    var subject = resolver("");
+    ReflectionTestUtils.setField(subject, "multitenancyEnabled", true);
+
+    assertThat(subject.resolveNotification(7L, "https://nord.app.oriso.org").brandName())
+        .isEqualTo("Caritas Bcc: x abc");
+  }
+
+  @Test
+  void resolveNotification_Should_usePlatformName_When_theDecodedNameIsEmpty() {
+    var resolved = tenant("&#10;", null);
+    resolved.setSubdomain("nord");
+    when(tenantService.getRestrictedTenantDataFresh(7L)).thenReturn(resolved);
+    when(tenantTemplateSupplier.getTenantBaseUrl(resolved))
+        .thenReturn("https://nord.app.oriso.org");
+    var subject = resolver("");
+    ReflectionTestUtils.setField(subject, "multitenancyEnabled", true);
+
+    assertThat(subject.resolveNotification(7L, "https://nord.app.oriso.org").brandName())
+        .isEqualTo("ORISO");
   }
 }

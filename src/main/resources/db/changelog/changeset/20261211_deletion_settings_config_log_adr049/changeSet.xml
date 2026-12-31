@@ -1,0 +1,94 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+  xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.3.xsd">
+  <!--
+    ADR-049 D7: deletion values per chat type, stored instead of environment variables, and the
+    change log behind Admin > Logs > Konfiguration. One row per value; valid_since stays NULL while
+    the seeded default applies. Additive and kept on application rollback.
+  -->
+  <changeSet id="20261211-deletion-setting-adr049" author="oriso">
+    <preConditions onFail="MARK_RAN" onError="HALT">
+      <not><tableExists tableName="deletion_setting"/></not>
+    </preConditions>
+    <createTable tableName="deletion_setting">
+      <column name="setting_key" type="VARCHAR(96)">
+        <constraints primaryKey="true" nullable="false"/>
+      </column>
+      <column name="setting_value" type="VARCHAR(32)">
+        <constraints nullable="false"/>
+      </column>
+      <column name="valid_since" type="datetime"/>
+      <column name="updated_by" type="VARCHAR(36)"/>
+    </createTable>
+    <insert tableName="deletion_setting">
+      <column name="setting_key" value="deletion.chatType.MAIL.readWindow"/>
+      <column name="setting_value" value="P14D"/>
+    </insert>
+    <insert tableName="deletion_setting">
+      <column name="setting_key" value="deletion.chatType.MAIL.retention"/>
+      <column name="setting_value" value="P365D"/>
+    </insert>
+    <insert tableName="deletion_setting">
+      <column name="setting_key" value="deletion.chatType.LIVE_CHAT.retention"/>
+      <column name="setting_value" value="PT48H"/>
+    </insert>
+    <insert tableName="deletion_setting">
+      <column name="setting_key" value="deletion.chatType.GROUP_CHAT.readWindow"/>
+      <column name="setting_value" value="P14D"/>
+    </insert>
+    <insert tableName="deletion_setting">
+      <column name="setting_key" value="deletion.chatType.GROUP_CHAT.retention"/>
+      <column name="setting_value" value="P30D"/>
+    </insert>
+    <insert tableName="deletion_setting">
+      <column name="setting_key" value="deletion.chatType.INTERNAL_GROUP_CHAT.retention"/>
+      <column name="setting_value" value="P90D"/>
+    </insert>
+    <insert tableName="deletion_setting">
+      <column name="setting_key" value="deletion.deletedAdviceSeekerNotice"/>
+      <column name="setting_value" value="P30D"/>
+    </insert>
+    <rollback><sql>SELECT 1</sql></rollback>
+  </changeSet>
+  <changeSet id="20261211-configuration-change-adr049" author="oriso">
+    <preConditions onFail="MARK_RAN" onError="HALT">
+      <not><tableExists tableName="configuration_change"/></not>
+    </preConditions>
+    <createTable tableName="configuration_change">
+      <column name="id" type="BIGINT" autoIncrement="true">
+        <constraints primaryKey="true" nullable="false"/>
+      </column>
+      <column name="changed_at" type="datetime">
+        <constraints nullable="false"/>
+      </column>
+      <column name="setting_key" type="VARCHAR(96)">
+        <constraints nullable="false"/>
+      </column>
+      <column name="setting_group" type="VARCHAR(32)">
+        <constraints nullable="false"/>
+      </column>
+      <column name="changed_by_id" type="VARCHAR(36)"/>
+      <column name="changed_by_display_name" type="VARCHAR(255)"/>
+      <column name="changed_by_role" type="VARCHAR(32)">
+        <constraints nullable="false"/>
+      </column>
+      <column name="old_value" type="VARCHAR(32)"/>
+      <column name="new_value" type="VARCHAR(32)">
+        <constraints nullable="false"/>
+      </column>
+      <column name="applies_to" type="VARCHAR(32)">
+        <constraints nullable="false"/>
+      </column>
+      <column name="preset" type="VARCHAR(32)"/>
+    </createTable>
+    <createIndex tableName="configuration_change" indexName="idx_configuration_change_key_at">
+      <column name="setting_key"/>
+      <column name="changed_at"/>
+    </createIndex>
+    <createIndex tableName="configuration_change" indexName="idx_configuration_change_at">
+      <column name="changed_at"/>
+    </createIndex>
+    <rollback><sql>SELECT 1</sql></rollback>
+  </changeSet>
+</databaseChangeLog>

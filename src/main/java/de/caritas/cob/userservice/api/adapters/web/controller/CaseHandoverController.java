@@ -2,6 +2,7 @@ package de.caritas.cob.userservice.api.adapters.web.controller;
 
 import de.caritas.cob.userservice.api.adapters.web.dto.CaseHandoverConsentPreferenceDTO;
 import de.caritas.cob.userservice.api.adapters.web.dto.CaseHandoverConsentPreferenceUpdateDTO;
+import de.caritas.cob.userservice.api.adapters.web.dto.CaseHandoverConsentRuleDTO;
 import de.caritas.cob.userservice.api.adapters.web.dto.ConsultantSessionListResponseDTO;
 import de.caritas.cob.userservice.api.service.CaseHandoverLogsService;
 import de.caritas.cob.userservice.api.service.CaseHandoverLogsService.CaseHandoverLogEntry;
@@ -88,6 +89,19 @@ public class CaseHandoverController {
         toPreferenceDto(
             caseHandoverService.updateConsentPreference(
                 sessionId, Boolean.TRUE.equals(preference.getAlwaysAskBeforeAdditionalAccess()))));
+  }
+
+  @GetMapping({
+    "/users/sessions/{sessionId}/case-handover/consent-rule",
+    "/service/users/sessions/{sessionId}/case-handover/consent-rule"
+  })
+  public ResponseEntity<CaseHandoverConsentRuleDTO> getConsentRule(@PathVariable Long sessionId) {
+    var effective = caseHandoverService.getEffectiveConsentRule(sessionId);
+    return ResponseEntity.ok(
+        new CaseHandoverConsentRuleDTO()
+            .sessionId(effective.sessionId())
+            .rule(CaseHandoverConsentRuleDTO.RuleEnum.valueOf(effective.rule().name()))
+            .someAccessWithoutAsking(effective.someAccessWithoutAsking()));
   }
 
   private CaseHandoverConsentPreferenceDTO toPreferenceDto(

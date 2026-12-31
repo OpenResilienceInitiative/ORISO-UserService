@@ -84,7 +84,7 @@ class InviteEmailTemplateTenantScopeIT {
     templateRepository.deleteAll();
   }
 
-  // --- who owns a new template ------------------------------------------------------------
+  // who owns a new template
 
   @Test
   void createTemplate_Should_StampTheCallersTenant_When_TraegerAdminCreates() {
@@ -113,7 +113,7 @@ class InviteEmailTemplateTenantScopeIT {
     assertThat(created.getTenantId()).isNull();
   }
 
-  // --- callers without a Träger of their own (fail-closed) -------------------------------
+  // callers without a Träger of their own (fail-closed)
 
   @Test
   void templates_Should_BeRefused_When_CallerHasNoTenant() {
@@ -137,7 +137,7 @@ class InviteEmailTemplateTenantScopeIT {
     assertThat(templateRepository.count()).isEqualTo(1);
   }
 
-  // --- what a Träger sees -----------------------------------------------------------------
+  // what a Träger sees
 
   @Test
   void listTemplates_Should_HideAnotherTraegersTemplate() {
@@ -183,7 +183,7 @@ class InviteEmailTemplateTenantScopeIT {
         .contains("B's own");
   }
 
-  // --- who may change what ----------------------------------------------------------------
+  // who may change what
 
   @Test
   void updateTemplate_Should_Succeed_When_TraegerChangesItsOwnTemplate() {
@@ -228,7 +228,7 @@ class InviteEmailTemplateTenantScopeIT {
         .isEqualTo("Corrected by the operator");
   }
 
-  // --- who may USE what -------------------------------------------------------------------
+  // who may USE what
 
   @Test
   void requireUsableTemplate_Should_Refuse_When_TraegerSendsWithAnotherTraegersTemplate() {
@@ -260,7 +260,7 @@ class InviteEmailTemplateTenantScopeIT {
     assertThat(service.requireUsableTemplate(own.getId()).getId()).isEqualTo(own.getId());
   }
 
-  // --- helpers ---------------------------------------------------------------------------------
+  // helpers
 
   private InviteEmailTemplate systemDefault() {
     InviteEmailTemplate template = service.createTemplate(command("System text"));

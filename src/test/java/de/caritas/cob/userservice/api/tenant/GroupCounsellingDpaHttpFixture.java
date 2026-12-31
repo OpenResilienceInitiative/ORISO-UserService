@@ -154,6 +154,17 @@ abstract class GroupCounsellingDpaHttpFixture {
                   && path.endsWith("/login")
                   && !matrixImpersonationAvailable(path))
                 return withStatus(HttpStatus.SERVICE_UNAVAILABLE).createResponse(request);
+              // The admin user view, read before a login-as-user probe may bind an account (an
+              // erased or deactivated one must not be bound). A homeserver that cannot answer the
+              // probe cannot answer this lookup either: it fails, and the probe binds nothing.
+              if (path.startsWith("/_synapse/admin/v2/users/")
+                  && request.getMethod() == org.springframework.http.HttpMethod.GET) {
+                if (!matrixImpersonationAvailable(path))
+                  return withStatus(HttpStatus.SERVICE_UNAVAILABLE).createResponse(request);
+                return withSuccess(
+                        "{\"deactivated\":false,\"erased\":false}", MediaType.APPLICATION_JSON)
+                    .createResponse(request);
+              }
               if (path.equals("/_matrix/client/r0/login")
                   || (path.startsWith("/_synapse/admin/v1/users/") && path.endsWith("/login"))) {
                 return withSuccess(

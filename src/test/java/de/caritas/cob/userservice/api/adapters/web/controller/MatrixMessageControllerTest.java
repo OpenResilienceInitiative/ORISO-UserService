@@ -31,6 +31,7 @@ import de.caritas.cob.userservice.api.adapters.matrix.MatrixIdentifierRedactor;
 import de.caritas.cob.userservice.api.adapters.matrix.MatrixMediaClient;
 import de.caritas.cob.userservice.api.adapters.matrix.MatrixRoomClient;
 import de.caritas.cob.userservice.api.adapters.matrix.MatrixSynapseService;
+import de.caritas.cob.userservice.api.adapters.matrix.MatrixUploadException;
 import de.caritas.cob.userservice.api.adapters.matrix.config.MatrixConfig;
 import de.caritas.cob.userservice.api.exception.httpresponses.ForbiddenException;
 import de.caritas.cob.userservice.api.helper.AuthenticatedUser;
@@ -41,6 +42,7 @@ import de.caritas.cob.userservice.api.model.User;
 import de.caritas.cob.userservice.api.service.ChatService;
 import de.caritas.cob.userservice.api.service.ConsultantService;
 import de.caritas.cob.userservice.api.service.agency.AgencyMatrixCredentialClient;
+import de.caritas.cob.userservice.api.service.chat.MembersOnlyChatAccess;
 import de.caritas.cob.userservice.api.service.conversationfeature.ConversationFeatureGate;
 import de.caritas.cob.userservice.api.service.matrix.RedisMessageMirrorService;
 import de.caritas.cob.userservice.api.service.session.SessionService;
@@ -100,6 +102,7 @@ class MatrixMessageControllerTest {
   @Mock private AgencyMatrixCredentialClient matrixCredentialClient;
   @Mock private ChatPermissionVerifier chatPermissionVerifier;
   @Mock private ConversationFeatureGate conversationFeatureGate;
+  @Mock private MembersOnlyChatAccess membersOnlyChatAccess;
 
   private MatrixMessageController controller;
 
@@ -119,6 +122,7 @@ class MatrixMessageControllerTest {
         matrixCredentialClient,
         chatPermissionVerifier,
         conversationFeatureGate,
+        membersOnlyChatAccess,
         Optional.<RedisMessageMirrorService>empty());
   }
 
@@ -129,6 +133,64 @@ class MatrixMessageControllerTest {
     when(sessionService.assertUserHasAccess(SESSION_ID, authenticatedUser)).thenReturn(session);
     var response =
         controller.sendMessage(SESSION_ID, Map.of("message", "Blocked synthetic message"));
+    assertThat(response.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+    verifyNoInteractions(matrixSynapseService);
+  }
+
+  /** ADR-049: a chat that waits for its deletion date is only read. */
+  @Test
+  void aDeletedConversationTakesNoMessage() {
+    var session = sessionWithMatrixRoom();
+    session.setDeletionDueAt(LocalDateTime.now().plusDays(1));
+    when(sessionService.assertUserHasAccess(SESSION_ID, authenticatedUser)).thenReturn(session);
+
+    var response = controller.sendMessage(SESSION_ID, Map.of("message", "too late"));
+
+    assertThat(response.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+    verifyNoInteractions(matrixSynapseService);
+  }
+
+  /** The technical session of a deleted circle has no deletion date of its own (#2019). */
+  @Test
+  void theSessionOfADeletedCircleTakesNoMessage() {
+    var session = sessionWithMatrixRoom();
+    when(sessionService.assertUserHasAccess(SESSION_ID, authenticatedUser)).thenReturn(session);
+    when(membersOnlyChatAccess.isCaseOfDeletedCircle(session)).thenReturn(true);
+
+    var response = controller.sendMessage(SESSION_ID, Map.of("message", "too late"));
+
+    assertThat(response.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+    verifyNoInteractions(matrixSynapseService);
+  }
+
+  @Test
+  void theSessionOfADeletedCircleTakesNoFile() {
+    var session = sessionWithMatrixRoom();
+    when(sessionService.getSession(SESSION_ID)).thenReturn(Optional.of(session));
+    when(sessionService.assertUserHasAccess(SESSION_ID, authenticatedUser)).thenReturn(session);
+    when(membersOnlyChatAccess.isCaseOfDeletedCircle(session)).thenReturn(true);
+
+    var response =
+        controller.uploadFile(
+            SESSION_ID,
+            new MockMultipartFile("file", "synthetic.txt", "text/plain", "late".getBytes()));
+
+    assertThat(response.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+    verifyNoInteractions(matrixSynapseService);
+  }
+
+  @Test
+  void aDeletedConversationTakesNoFile() {
+    var session = sessionWithMatrixRoom();
+    session.setDeletionDueAt(LocalDateTime.now().plusDays(1));
+    when(sessionService.getSession(SESSION_ID)).thenReturn(Optional.of(session));
+    when(sessionService.assertUserHasAccess(SESSION_ID, authenticatedUser)).thenReturn(session);
+
+    var response =
+        controller.uploadFile(
+            SESSION_ID,
+            new MockMultipartFile("file", "synthetic.txt", "text/plain", "late".getBytes()));
+
     assertThat(response.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
     verifyNoInteractions(matrixSynapseService);
   }
@@ -722,10 +784,35 @@ class MatrixMessageControllerTest {
     assertEquals(HttpStatus.NOT_FOUND, response.getStatusCode());
   }
 
+  private static Stream<Arguments> uploadRefusals() {
+    return Stream.of(
+        Arguments.of(MatrixUploadException.invalid(), 400, "MEDIA_INVALID"),
+        Arguments.of(MatrixUploadException.tooLarge(), 413, "MEDIA_TOO_LARGE"),
+        Arguments.of(MatrixUploadException.rejected(), 422, "MEDIA_REJECTED"),
+        Arguments.of(MatrixUploadException.unavailable(), 503, "MEDIA_SCAN_UNAVAILABLE"));
+  }
+
+  @ParameterizedTest
+  @MethodSource("uploadRefusals")
+  void mapsUploadRefusalsToFixedPublicCodes(MatrixUploadException error, int status, String code) {
+    var file = authorizedUpload();
+    when(matrixSynapseService.uploadFile(file, MATRIX_ROOM_ID, "token")).thenThrow(error);
+    var response = controller.uploadFile(SESSION_ID, file);
+    assertEquals(status, response.getStatusCode().value());
+    assertEquals(Map.of("error", code), response.getBody());
+  }
+
   @Test
-  void uploadFile_ShouldReturnOk_WhenUploadSucceeds() {
-    // Business reason: successful media uploads must return Matrix response metadata for message
-    // rendering.
+  void failedUploadKeepsPrivateDiagnosticsOutOfTheResponse() {
+    var file = authorizedUpload();
+    when(matrixSynapseService.uploadFile(file, MATRIX_ROOM_ID, "token"))
+        .thenThrow(new IllegalStateException("private file name or upstream detail"));
+    var response = controller.uploadFile(SESSION_ID, file);
+    assertEquals(HttpStatus.INTERNAL_SERVER_ERROR, response.getStatusCode());
+    assertEquals(Map.of("error", "MEDIA_UPLOAD_FAILED"), response.getBody());
+  }
+
+  private MockMultipartFile authorizedUpload() {
     when(sessionService.getSession(SESSION_ID)).thenReturn(Optional.of(sessionWithMatrixRoom()));
     when(sessionService.assertUserHasAccess(SESSION_ID, authenticatedUser))
         .thenReturn(sessionWithMatrixRoom());
@@ -733,7 +820,14 @@ class MatrixMessageControllerTest {
     when(authenticatedUser.isConsultant()).thenReturn(false);
     when(userService.getUser(USER_ID)).thenReturn(Optional.of(userWithMatrixId()));
     when(matrixSynapseService.loginAsUserAccessToken(MATRIX_USER_ID)).thenReturn("token");
-    var file = new MockMultipartFile("file", "a.txt", "text/plain", "a".getBytes());
+    return new MockMultipartFile("file", "a.txt", "text/plain", "a".getBytes());
+  }
+
+  @Test
+  void uploadFile_ShouldReturnOk_WhenUploadSucceeds() {
+    // Business reason: successful media uploads must return Matrix response metadata for message
+    // rendering.
+    var file = authorizedUpload();
     when(matrixSynapseService.uploadFile(file, MATRIX_ROOM_ID, "token"))
         .thenReturn(Map.of("content_uri", "mxc://server/id"));
 

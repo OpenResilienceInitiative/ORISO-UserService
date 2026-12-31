@@ -11,11 +11,6 @@ public class ConflictException extends CustomHttpStatusException {
 
   private final transient HttpStatusExceptionReason reason;
 
-  /**
-   * Conflict exception.
-   *
-   * @param message the message
-   */
   public ConflictException(String message) {
     super(message, LogService::logInternalServerError);
     this.reason = null;

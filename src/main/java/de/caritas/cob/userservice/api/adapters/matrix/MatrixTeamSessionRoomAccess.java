@@ -30,6 +30,11 @@ public class MatrixTeamSessionRoomAccess implements TeamSessionRoomAccess {
   }
 
   @Override
+  public boolean makeRoomAdmin(String roomId, String userId) {
+    return matrixSynapseService.makeRoomAdmin(roomId, userId);
+  }
+
+  @Override
   public boolean setUserPowerLevel(
       String roomId, String userId, int powerLevel, String accessToken) {
     return matrixSynapseService.setUserPowerLevel(roomId, userId, powerLevel, accessToken);

@@ -137,4 +137,23 @@ class CaseHandoverConsentPreferenceHttpTest {
         .andExpect(status().isUnauthorized());
     verifyNoInteractions(service);
   }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"", "/service"})
+  void onlyARegisteredAskerMayReadTheConsentRule(String prefix) throws Exception {
+    var url = prefix + "/users/sessions/123/case-handover/consent-rule";
+    when(service.getEffectiveConsentRule(123L))
+        .thenReturn(
+            new CaseHandoverService.EffectiveConsentRule(
+                123L, CaseHandoverService.ConsentRule.INFORM, true));
+    for (var role : java.util.List.of(CONSULTANT_DEFAULT, USER_ADMIN, ANONYMOUS_DEFAULT)) {
+      mvc.perform(get(url).with(user("other").authorities(new SimpleGrantedAuthority(role))))
+          .andExpect(status().isForbidden());
+    }
+    mvc.perform(get(url)).andExpect(status().isUnauthorized());
+    verifyNoInteractions(service);
+    mvc.perform(get(url).with(user("asker").authorities(new SimpleGrantedAuthority(USER_DEFAULT))))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.rule").value("INFORM"));
+  }
 }

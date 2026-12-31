@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+  xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.3.xsd">
+  <!--
+    ORISO-Frontend#2974: the Matrix power level a colleague held before a takeover raised it, so a
+    takeover that rolls back can give it back. NULL: nothing was raised.
+  -->
+  <changeSet id="20261223-group-cleanup-power-level-2974" author="oriso">
+    <preConditions onFail="MARK_RAN">
+      <tableExists tableName="group_chat_matrix_cleanup_task"/>
+      <not><columnExists tableName="group_chat_matrix_cleanup_task" columnName="power_level"/></not>
+    </preConditions>
+    <addColumn tableName="group_chat_matrix_cleanup_task">
+      <column name="power_level" type="int"/>
+    </addColumn>
+    <!-- Drain RESTORE_LEVEL tasks before an operational rollback; older code cannot read them. -->
+    <rollback><dropColumn tableName="group_chat_matrix_cleanup_task" columnName="power_level"/></rollback>
+  </changeSet>
+</databaseChangeLog>

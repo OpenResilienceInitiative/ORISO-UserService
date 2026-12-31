@@ -89,6 +89,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.Answers;
+import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -286,7 +287,7 @@ class MultiTenantRegistrationIT {
     }
   }
 
-  // --- advice seeker, agency chosen by postcode or topic -----------------------------------------
+  // advice seeker, agency chosen by postcode or topic
 
   @Test
   void registerAdviceSeeker_Should_CreateUserAndSessionInTheAgencysTenant() throws Exception {
@@ -302,6 +303,38 @@ class MultiTenantRegistrationIT {
             de.caritas.cob.userservice.api.service.AccountInactivityEnrollmentService.Group.ASKER);
     org.mockito.Mockito.verify(inactivityEnrollment)
         .enroll(createdUserIds.getFirst(), TENANT, inactivityPolicy);
+  }
+
+  /**
+   * ORISO-Frontend#3066: the account is registered with one Träger, the centre belongs to another
+   * one that allows generated names only. So saving the session data fails after the session was
+   * stored in the centre's Träger, and the registration must leave nothing behind in either.
+   */
+  @Test
+  void aFailedRegistrationAtAnotherTenantsCentreLeavesNoSessionAndNoAccount() throws Exception {
+    long registrationTenant = 1L;
+    var freeNames = ChatRecoveryPolicyFixtures.tenant().id(registrationTenant);
+    freeNames.getSettings().setFeatureDisplayNameEditableAgencyCounsellingEnabled(true);
+    when(tenantService.getRestrictedTenantDataFresh(registrationTenant)).thenReturn(freeNames);
+    var generatedNames = ChatRecoveryPolicyFixtures.tenant().id(TENANT);
+    generatedNames.getSettings().setFeatureDisplayNameEditableAgencyCounsellingEnabled(false);
+    when(tenantService.getRestrictedTenantDataFresh(TENANT)).thenReturn(generatedNames);
+    // The registration settles its Träger with the first read, e.g. the main Träger as fallback.
+    var centre = agencyService.getAgency(AGENCY);
+    when(agencyService.getAgencyWithoutCaching(AGENCY))
+        .thenReturn(new AgencyDTO().id(AGENCY).tenantId(registrationTenant).consultingType(1))
+        .thenReturn(centre);
+
+    var result = mockMvc.perform(register(Map.of("displayName", "Synthetic Alias"))).andReturn();
+
+    assertStatus(result, 500);
+    assertThat(createdUserIds).hasSize(1);
+    var userId = createdUserIds.getFirst();
+    assertThat(Tenants.acrossAll(() -> sessionRepository.findByUserUserId(userId)))
+        .extracting(Session::getTenantId)
+        .isEmpty();
+    assertThat(Tenants.acrossAll(() -> userRepository.findById(userId))).isEmpty();
+    org.mockito.Mockito.verify((IdentityAccountRemover) identityClient).rollbackUser(userId);
   }
 
   @org.junit.jupiter.params.ParameterizedTest
@@ -449,7 +482,7 @@ class MultiTenantRegistrationIT {
     verify(identityClient, never()).createUser(any());
   }
 
-  // --- live-chat guest --------------------------------------------------------------------------
+  // live-chat guest
 
   @Test
   void redeemLiveChatLink_Should_CreateGuestAndSessionInTheLinksTenant() throws Exception {
@@ -470,7 +503,7 @@ class MultiTenantRegistrationIT {
   }
 
   @Test
-  void redeemLiveChatLink_Should_MakeTheRolledHandleTheGuestsLogin() throws Exception {
+  void redeemLiveChatLink_Should_CreateOneUserWithTheRolledLogin() throws Exception {
     // ORISO-Frontend#2346: the animal name the guest rolled is the account, not only a label.
     var link = persistInviteLink("LIVE_CHAT");
 
@@ -485,7 +518,17 @@ class MultiTenantRegistrationIT {
             .andReturn();
 
     assertStatus(result, 200);
+    assertCreatedInTenant();
     assertThat(createdGuestLogin()).isEqualTo("katze_sam_4821");
+
+    // Every guest uses one ordinary user account, even though the session is anonymous.
+    verify(identityClient).createUser(any());
+    verify(identityClient, never()).createUser(any(), any(), any());
+    var account = ArgumentCaptor.forClass(String.class);
+    var role = ArgumentCaptor.forClass(UserRole.class);
+    verify(identityClient).updateRole(account.capture(), role.capture());
+    assertThat(account.getValue()).isEqualTo(createdUserIds.getFirst());
+    assertThat(role.getValue()).isEqualTo(UserRole.USER);
   }
 
   @Test
@@ -644,7 +687,7 @@ class MultiTenantRegistrationIT {
     }
   }
 
-  // --- account invites --------------------------------------------------------------------------
+  // account invites
 
   @Test
   void acceptCounsellorInvite_Should_CreateTheCounsellorInTheInvitesTenant() throws Exception {
@@ -746,7 +789,7 @@ class MultiTenantRegistrationIT {
     }
   }
 
-  // --- helpers ----------------------------------------------------------------------------------
+  // helpers
 
   private org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder register(
       Map<String, Object> extra) throws Exception {

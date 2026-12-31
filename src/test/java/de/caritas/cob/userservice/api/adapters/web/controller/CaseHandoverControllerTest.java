@@ -167,6 +167,24 @@ class CaseHandoverControllerTest {
   }
 
   @Test
+  void consentRule_bothPrefixesAnswerTheEffectiveRule() throws Exception {
+    when(caseHandoverService.getEffectiveConsentRule(123L))
+        .thenReturn(
+            new CaseHandoverService.EffectiveConsentRule(
+                123L, CaseHandoverService.ConsentRule.ASK_BEFORE_ACCESS, true));
+    for (String prefix : List.of("", "/service")) {
+      mockMvc
+          .perform(
+              org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get(
+                  prefix + "/users/sessions/123/case-handover/consent-rule"))
+          .andExpect(status().isOk())
+          .andExpect(jsonPath("$.sessionId").value(123))
+          .andExpect(jsonPath("$.rule").value("ASK_BEFORE_ACCESS"))
+          .andExpect(jsonPath("$.someAccessWithoutAsking").value(true));
+    }
+  }
+
+  @Test
   void consentPreference_bothPrefixesReadAndSaveValidatedChoice() throws Exception {
     when(caseHandoverService.getConsentPreference(123L))
         .thenReturn(new CaseHandoverService.ConsentPreference(123L, false));

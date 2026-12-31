@@ -125,6 +125,15 @@ public class UserDTO implements UserRegistrationDTO {
   @JsonProperty("temporary")
   private boolean temporary;
 
+  /**
+   * ORISO-UserService#1050: the registration asks for an anonymous-style conversation, one that is
+   * offered by topic across counselling centres and asks for the privacy consent in the chat. Only
+   * this field says so; the postcode, placeholder or not, decides nothing.
+   */
+  @ApiModelProperty(required = false, example = "true")
+  @JsonProperty("anonymousStyle")
+  private boolean anonymousStyle;
+
   @ApiModelProperty(required = false, example = "\"1\"", position = 12)
   @JsonProperty("tenantId")
   private Long tenantId;
@@ -181,6 +190,12 @@ public class UserDTO implements UserRegistrationDTO {
   @Pattern(regexp = REGISTRATION_REF_REGEXP, message = "{user.registrationRef.invalid}")
   @JsonProperty("registrationRef")
   private String registrationRef;
+
+  /** The solved bot check (ORISO-Helm#99); needed only while the check is switched on. */
+  @ApiModelProperty(required = false)
+  @JsonInclude(value = Include.NON_NULL)
+  @JsonProperty("altcha")
+  private String altcha;
 
   public Integer getUserAge() {
     return StringUtils.isNumeric(age) ? Integer.valueOf(age) : null;

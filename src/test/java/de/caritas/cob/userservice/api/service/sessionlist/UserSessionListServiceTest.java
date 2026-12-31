@@ -99,7 +99,8 @@ class UserSessionListServiceTest {
     assertThat(session.getLatestMessage()).hasTime(1_700_000_000_000L);
     assertThat(chat.getChat().isMessagesRead()).isTrue();
     assertThat(chat.getChat().isSubscribed()).isTrue();
-    assertThat(chat.getLatestMessage()).isEqualTo(Timestamp.valueOf(chatStart));
+    assertThat(chat.getLatestMessage())
+        .isEqualTo(Timestamp.from(chatStart.toInstant(java.time.ZoneOffset.UTC)));
   }
 
   // #1747: a later person of an appointment invitation sees the shared conversation they joined.

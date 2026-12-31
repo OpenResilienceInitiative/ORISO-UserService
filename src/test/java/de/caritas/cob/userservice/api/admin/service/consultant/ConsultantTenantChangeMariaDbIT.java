@@ -811,7 +811,7 @@ class ConsultantTenantChangeMariaDbIT {
     assertThat(roomMembers.get(SECOND_ROOM_ID)).contains(matrixId(MOVER_ID));
   }
 
-  // --- helpers ---------------------------------------------------------------------------
+  // helpers
 
   private void givenTheNewCentreGivesTheRole(String role) {
     var roleSets = new java.util.LinkedHashMap<String, List<String>>();
@@ -1073,6 +1073,7 @@ class ConsultantTenantChangeMariaDbIT {
         agencyService,
         mock(AdminScope.class),
         mock(MembersOnlyChatAccess.class),
+        de.caritas.cob.userservice.api.service.chat.CrossTraegerNamesFixture.unrestricted(),
         org.mockito.Mockito.mock(
             de.caritas.cob.userservice.api.service.agency.CaseSharingGate.class),
         org.mockito.Mockito.mock(

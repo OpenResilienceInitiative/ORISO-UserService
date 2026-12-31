@@ -4,7 +4,6 @@ import com.fasterxml.jackson.annotation.JsonProperty;
 import lombok.Getter;
 import lombok.Setter;
 
-/** DTO for Matrix invite user request. */
 @Getter
 @Setter
 public class MatrixInviteUserRequestDTO {

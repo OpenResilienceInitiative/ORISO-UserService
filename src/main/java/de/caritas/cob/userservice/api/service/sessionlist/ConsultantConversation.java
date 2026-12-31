@@ -2,7 +2,7 @@ package de.caritas.cob.userservice.api.service.sessionlist;
 
 import de.caritas.cob.userservice.api.model.ConsultantSessionCandidate;
 import de.caritas.cob.userservice.api.port.out.ChatListRow;
-import java.sql.Timestamp;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -92,7 +92,9 @@ record ConsultantConversation(
     }
     for (var chat : byRoom.values()) {
       var activity =
-          chat.startDate() == null ? Long.MIN_VALUE : Timestamp.valueOf(chat.startDate()).getTime();
+          chat.startDate() == null
+              ? Long.MIN_VALUE
+              : chat.startDate().toInstant(ZoneOffset.UTC).toEpochMilli();
       rows.add(new ConsultantConversation(null, chat.id(), chat.matrixRoomId(), activity, false));
     }
     rows.sort(ORDER);

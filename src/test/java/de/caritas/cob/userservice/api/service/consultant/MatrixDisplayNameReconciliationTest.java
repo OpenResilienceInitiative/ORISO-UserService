@@ -239,7 +239,7 @@ class MatrixDisplayNameReconciliationTest {
     assertThat(MatrixDisplayNameReconciliation.isRealName("x", null, " ")).isFalse();
   }
 
-  // ── fixtures ──────────────────────────────────────────────────────────────
+  // fixtures
 
   private Consultant consultant(
       String id,
@@ -291,6 +291,11 @@ class MatrixDisplayNameReconciliationTest {
 
   /** Profiles as Synapse holds them. */
   private static final class InMemoryProfiles implements MatrixUserClient {
+    @Override
+    public boolean deactivateUser(String matrixUserId) {
+      throw new UnsupportedOperationException();
+    }
+
     private final Map<String, String> profiles = new HashMap<>();
     private final List<String> updates = new ArrayList<>();
     private final Set<String> unreadable = new HashSet<>();
@@ -338,6 +343,16 @@ class MatrixDisplayNameReconciliationTest {
 
     @Override
     public String findUserId(String localpart) {
+      throw new UnsupportedOperationException();
+    }
+
+    @Override
+    public boolean isHeldByErasedAccount(String localpart) {
+      throw new UnsupportedOperationException();
+    }
+
+    @Override
+    public boolean deactivateWithoutErasure(String matrixUserId) {
       throw new UnsupportedOperationException();
     }
   }

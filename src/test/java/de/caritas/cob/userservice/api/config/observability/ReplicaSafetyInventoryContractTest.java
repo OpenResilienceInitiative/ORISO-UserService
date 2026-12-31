@@ -60,6 +60,7 @@ class ReplicaSafetyInventoryContractTest {
           "group-chat-deactivation-scheduler",
           "group-chat-admission-retry",
           "group-chat-admission-matrix-repair",
+          "pending-session-deletion-scheduler",
           "calendar-appointment-room-expiry",
           "group-chat-matrix-cleanup",
           "anonymous-deactivation-scheduler",
@@ -67,12 +68,14 @@ class ReplicaSafetyInventoryContractTest {
           "group-chat-reminder-scheduler",
           "appointment-request-expiry-scheduler",
           "absence-appointment-sweep-scheduler",
+          "calendar-conflict-sweep-scheduler",
           "absence-yearly-check-scheduler",
           "session-interaction-debounce",
           "group-appointment-mail-scheduler",
           "service-notice-mail-scheduler",
           "inactive-account-notification-scheduler",
           "account-deletion-scheduler",
+          "due-advice-seeker-deletion-scheduler",
           "account-inactivity-expiry",
           "account-inactivity-bootstrap",
           "anonymous-deletion-scheduler",
@@ -100,13 +103,15 @@ class ReplicaSafetyInventoryContractTest {
           "statistics-dashboard-snapshot-scheduler",
           "calendar-import-scheduler",
           "calendar-visibility-policy-cache",
+          "live-chat-acceptance-cache",
           "appointment-statistics-scheduler",
           "appointment-retention-scheduler",
           "appointment-key-rotation-scheduler",
           "appointment-data-key-cache",
           "appointment-statistics-walk-cursor",
           "appointment-statistics-deferred-tenants",
-          "appointment-encryption-maintenance-scheduler");
+          "appointment-encryption-maintenance-scheduler",
+          "anonymous-deletion-error-mail-fallback");
 
   @Test
   void shouldInventoryEveryKnownReplicaLocalComponentWithAnActionableSignal() throws Exception {

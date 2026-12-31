@@ -232,6 +232,7 @@ class CaseHandoverPolicyHttpContractTest {
             mock(de.caritas.cob.userservice.api.service.agency.AgencyService.class),
             adminScope,
             mock(de.caritas.cob.userservice.api.service.chat.MembersOnlyChatAccess.class),
+            de.caritas.cob.userservice.api.service.chat.CrossTraegerNamesFixture.unrestricted(),
             org.mockito.Mockito.mock(
                 de.caritas.cob.userservice.api.service.agency.CaseSharingGate.class),
             org.mockito.Mockito.mock(

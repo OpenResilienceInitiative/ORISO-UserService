@@ -462,10 +462,11 @@ paths:
         administrator only]
       description: >-
         Called by TenantService when the platform administrator deletes a Träger (ORISO-Admin#1525),
-        and again by its nightly run while the Träger waits for its final deletion. Revokes the
+        and again only when they delete it again; nothing repeats it automatically. Revokes the
         open invitations, deletes each Beratungsstelle through AgencyService (which runs the
         Beratungsstelle cascade, ORISO-Admin#1524), then marks the counsellors and advice seekers no
-        Beratungsstelle covered (their logins stop at once) and deletes the Beratungsstelle and
+        Beratungsstelle covered (their logins stop at once), marks the remaining sessions here of
+        advice seekers registered with another Träger, and deletes the Beratungsstelle and
         Träger admins. The counts in the answer are what this call handled directly, not what the
         Beratungsstelle cascades did. The nightly jobs then remove them for real. Every step skips what is already
         marked, so the call can be repeated; a child that could not be marked is listed with the
@@ -1145,6 +1146,41 @@ paths:
           description: UNAUTHORIZED - no/invalid role/authorization
         500:
           description: INTERNAL SERVER ERROR - server encountered unexpected condition
+      security:
+        - Bearer: [ ]
+
+  /useradmin/agencies/{agencyId}/casesharingstamp:
+    post:
+      tags:
+        - admin-user-controller
+      summary: >-
+        Stamps the cases of a Beratungsstelle that have no case sharing model yet with the setting
+        that applies now. [Authorization: Role: user-admin, tenant-admin, single-tenant-admin or
+        restricted-agency-admin, within the caller's reach]
+      description: >-
+        Used only by AgencyService, right before it changes the case sharing setting of the
+        Beratungsstelle, so running cases keep the model they were created under. If the current
+        setting cannot be established nothing may be changed. Can be repeated.
+      operationId: stampCaseSharingBeforeSettingChange
+      parameters:
+        - name: agencyId
+          in: path
+          description: Agency Id
+          required: true
+          schema:
+            type: integer
+            format: int64
+      responses:
+        200:
+          description: OK - no case of the Beratungsstelle is left without a model
+        401:
+          description: UNAUTHORIZED - no/invalid authorization
+        403:
+          description: FORBIDDEN - the Beratungsstelle is outside the caller's reach
+        404:
+          description: NOT FOUND - the Beratungsstelle does not exist
+        503:
+          description: SERVICE UNAVAILABLE - the current setting could not be established
       security:
         - Bearer: [ ]
 
@@ -3093,6 +3129,13 @@ components:
           type: string
         deleteDate:
           type: string
+        deletionImmediate:
+          type: boolean
+          readOnly: true
+          description: >-
+            True when an admin deleted the account at once. Such a deletion can neither be cancelled
+            nor paused: `POST /useradmin/consultants/{consultantId}/deletion/cancel` and
+            `.../deletion/pause` answer 409.
         status:
           type: string
         agencies:

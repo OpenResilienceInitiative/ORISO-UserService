@@ -146,7 +146,8 @@ public class CreateUserFacadeTest {
             temporaryAccountSettings,
             lifecycleEvents,
             anonymousConversationCreatorService,
-            identityAuthentication);
+            identityAuthentication,
+            consultantService);
 
     org.mockito.Mockito.lenient()
         .when(consultingTypeManager.getConsultingTypeSettings(org.mockito.ArgumentMatchers.any()))
@@ -180,6 +181,8 @@ public class CreateUserFacadeTest {
   }
 
   private CreateUserFacade createUserFacade;
+  @Mock private de.caritas.cob.userservice.api.service.ConsultantService consultantService;
+
   @Mock private IdentityClient identityClient;
   @Mock private IdentityAccountRemover identityAccountRemover;
   @Mock private IdentityPasswordUpdater identityPasswordUpdater;
@@ -488,8 +491,10 @@ public class CreateUserFacadeTest {
     } finally {
       TenantContext.clear();
     }
-    org.mockito.Mockito.verifyNoInteractions(
-        matrixSynapseService, userService, createNewSessionFacade);
+    // Only the read-only check that no erased chat account holds the name.
+    verify(matrixSynapseService).isHeldByErasedAccount(any());
+    org.mockito.Mockito.verifyNoMoreInteractions(matrixSynapseService);
+    org.mockito.Mockito.verifyNoInteractions(userService, createNewSessionFacade);
   }
 
   @Test
@@ -538,8 +543,10 @@ public class CreateUserFacadeTest {
     verify(names)
         .validateRegistrationNames(
             "direct-login", "legacy ignored alias", 42L, ConversationType.AGENCY_COUNSELLING);
-    org.mockito.Mockito.verifyNoInteractions(
-        createNewSessionFacade, matrixSynapseService, userService);
+    // Only the read-only check that no erased chat account holds the name.
+    verify(matrixSynapseService).isHeldByErasedAccount(any());
+    org.mockito.Mockito.verifyNoMoreInteractions(matrixSynapseService);
+    org.mockito.Mockito.verifyNoInteractions(createNewSessionFacade, userService);
   }
 
   @Test
@@ -844,7 +851,7 @@ public class CreateUserFacadeTest {
     verify(identityPasswordUpdater, times(1)).updatePassword(anyString(), anyString());
     verify(createNewSessionFacade, times(1))
         .initializeNewSession(any(), any(), any(ExtendedConsultingTypeResponseDTO.class));
-    verify(matrixSynapseService, never()).deactivateUser(anyString());
+    verify(matrixSynapseService, never()).deactivateUser(anyString(), anyBoolean());
     verify(sessionService, never()).deleteSession(any(Session.class));
     verify(userService, never()).deleteUser(any(User.class));
     verify(identityAccountRemover, never()).rollbackUser(anyString());
@@ -1349,6 +1356,74 @@ public class CreateUserFacadeTest {
 
   @Test
   void
+      createUserAccountWithInitializedConsultingType_Should_RefuseBeforeCreatingAnything_When_AnErasedChatAccountHoldsTheName()
+          throws Exception {
+    when(consultingTypeManager.getConsultingTypeSettings(any()))
+        .thenReturn(CONSULTING_TYPE_SETTINGS_KREUZBUND);
+    try {
+      PlainCredentialsHolder.set("released.name", "plainpw");
+      when(matrixSynapseService.isHeldByErasedAccount("released.name")).thenReturn(true);
+
+      var exception =
+          assertThrows(
+              de.caritas.cob.userservice.api.exception.httpresponses
+                  .CustomValidationHttpStatusException.class,
+              () ->
+                  createUserFacade.createUserAccountWithInitializedConsultingType(USER_DTO_SUCHT));
+
+      assertThat(
+          exception.getCustomHttpHeaders().getFirst("X-Reason"),
+          is(
+              de.caritas.cob.userservice.api.exception.httpresponses.customheader
+                  .HttpStatusExceptionReason.USERNAME_NOT_AVAILABLE
+                  .name()));
+    } finally {
+      PlainCredentialsHolder.clear();
+    }
+    verify(identityClient, never()).createUser(any());
+    verify(matrixSynapseService, never()).createUser(any(), any(), any());
+  }
+
+  /**
+   * Frank's decision (21 Dec 2026): the chat account behind a released username was erased, so it
+   * is not reactivated. The registration answers like any taken name, and the advice seeker picks
+   * another one; nothing of the attempt is left behind.
+   */
+  @Test
+  void
+      createUserAccountWithInitializedConsultingType_Should_AnswerUsernameNotAvailable_When_AnErasedChatAccountHoldsTheName()
+          throws Exception {
+    PlainCredentialsHolder.clear();
+    when(consultingTypeManager.getConsultingTypeSettings(any()))
+        .thenReturn(CONSULTING_TYPE_SETTINGS_KREUZBUND);
+    when(identityClient.createUser(any())).thenReturn(CREATED_IDENTITY_WITH_USER_ID);
+    User user = givenAFullyPersistedUser();
+    when(matrixSynapseService.createUser(any(), any(), any()))
+        .thenThrow(
+            new de.caritas.cob.userservice.api.exception.matrix.MatrixErasedAccountException(
+                "erased"));
+
+    var exception =
+        assertThrows(
+            de.caritas.cob.userservice.api.exception.httpresponses
+                .CustomValidationHttpStatusException.class,
+            () -> createUserFacade.createUserAccountWithInitializedConsultingType(USER_DTO_SUCHT));
+
+    assertThat(exception.getHttpStatus(), is(org.springframework.http.HttpStatus.CONFLICT));
+    assertThat(
+        exception.getCustomHttpHeaders().getFirst("X-Reason"),
+        is(
+            de.caritas.cob.userservice.api.exception.httpresponses.customheader
+                .HttpStatusExceptionReason.USERNAME_NOT_AVAILABLE
+                .name()));
+    verify(createNewSessionFacade, never())
+        .initializeNewSession(any(), any(), any(ExtendedConsultingTypeResponseDTO.class));
+    verify(userService).deleteUser(user);
+    verify(identityAccountRemover).rollbackUser(USER_ID);
+  }
+
+  @Test
+  void
       createUserAccountWithInitializedConsultingType_Should_CompensateAndAbort_When_MatrixResponseBodyIsNull()
           throws Exception {
     PlainCredentialsHolder.clear();
@@ -1432,7 +1507,8 @@ public class CreateUserFacadeTest {
     when(userService.saveUser(any(User.class))).thenReturn(user);
     when(matrixSynapseService.createUser(eq("plainuser"), anyString(), eq("plainuser")))
         .thenReturn(ResponseEntity.ok(matrixResponse));
-    when(matrixSynapseService.deactivateUser("@plainuser:matrix.example.org")).thenReturn(true);
+    when(matrixSynapseService.deactivateUser("@plainuser:matrix.example.org", false))
+        .thenReturn(true);
     when(createNewSessionFacade.initializeNewSession(
             any(), any(), any(ExtendedConsultingTypeResponseDTO.class)))
         .thenThrow(new InternalServerErrorException("session initialization failed"));
@@ -1445,7 +1521,11 @@ public class CreateUserFacadeTest {
     var compensationOrder =
         inOrder(matrixSynapseService, sessionService, userService, identityAccountRemover);
     compensationOrder.verify(sessionService).deleteSession(partialSession);
-    compensationOrder.verify(matrixSynapseService).deactivateUser("@plainuser:matrix.example.org");
+    // Deactivated without erasure: an erased account is never reactivated, so erasing the account
+    // of a failed attempt would block the name on the retry (Frank's decision, 21 Dec 2026).
+    compensationOrder
+        .verify(matrixSynapseService)
+        .deactivateUser("@plainuser:matrix.example.org", false);
     compensationOrder.verify(userService).deleteUser(user);
     compensationOrder.verify(identityAccountRemover).rollbackUser(USER_ID);
     assertThat(PlainCredentialsHolder.get(), nullValue());
@@ -1479,7 +1559,7 @@ public class CreateUserFacadeTest {
     when(matrixSynapseService.createUser(anyString(), anyString(), anyString()))
         .thenReturn(
             ResponseEntity.ok(firstMatrixResponse), ResponseEntity.ok(replayMatrixResponse));
-    when(matrixSynapseService.deactivateUser("@first:matrix.example.org")).thenReturn(true);
+    when(matrixSynapseService.deactivateUser("@first:matrix.example.org", false)).thenReturn(true);
     when(createNewSessionFacade.initializeNewSession(
             any(), any(), any(ExtendedConsultingTypeResponseDTO.class)))
         .thenThrow(new InternalServerErrorException("first attempt failed"))
@@ -1496,8 +1576,9 @@ public class CreateUserFacadeTest {
 
     assertThat(replaySessionId, is(99L));
     verify(sessionService).deleteSession(partialSession);
-    verify(matrixSynapseService).deactivateUser("@first:matrix.example.org");
-    verify(matrixSynapseService, never()).deactivateUser("@replay:matrix.example.org");
+    verify(matrixSynapseService).deactivateUser("@first:matrix.example.org", false);
+    verify(matrixSynapseService, never())
+        .deactivateUser(eq("@replay:matrix.example.org"), anyBoolean());
     verify(userService).deleteUser(firstUser);
     verify(userService, never()).deleteUser(replayUser);
     verify(identityAccountRemover).rollbackUser("first-id");
@@ -1580,7 +1661,7 @@ public class CreateUserFacadeTest {
 
   @Test
   void
-      updateIdentityAndCreateAccount_Should_ClearPrivacyConfirmations_When_PostcodeIsAnonymousPlaceholder() {
+      updateIdentityAndCreateAccount_Should_ClearPrivacyConfirmations_When_TheRequestAsksForAnonymousStyle() {
     when(consultingTypeManager.getConsultingTypeSettings(any()))
         .thenReturn(CONSULTING_TYPE_SETTINGS_KREUZBUND);
     User user = new User();
@@ -1593,7 +1674,8 @@ public class CreateUserFacadeTest {
         UserDTO.builder()
             .email(USER_DTO_SUCHT.getEmail())
             .username("regularUsername")
-            .postcode("00000")
+            .postcode("10965")
+            .anonymousStyle(true)
             .consultingType(USER_DTO_SUCHT.getConsultingType())
             .build();
 
@@ -1615,6 +1697,36 @@ public class CreateUserFacadeTest {
 
     assertThat(result.getTermsAndConditionsConfirmation(), nullValue());
     assertThat(result.getDataPrivacyConfirmation(), nullValue());
+  }
+
+  /** ORISO-UserService#1050: the placeholder postcode alone asks for nothing. */
+  @Test
+  void
+      updateIdentityAndCreateAccount_Should_KeepPrivacyConfirmations_When_OnlyThePostcodeIs00000() {
+    when(consultingTypeManager.getConsultingTypeSettings(any()))
+        .thenReturn(CONSULTING_TYPE_SETTINGS_KREUZBUND);
+    User user = new User();
+    user.setTermsAndConditionsConfirmation(LocalDateTime.now());
+    user.setDataPrivacyConfirmation(LocalDateTime.now());
+    when(userService.createUser(any(), any(), any(), any(), anyBoolean(), any(), any()))
+        .thenReturn(user);
+    UserDTO ordinary =
+        UserDTO.builder()
+            .email(USER_DTO_SUCHT.getEmail())
+            .username("regularUsername")
+            .postcode("00000")
+            .consultingType(USER_DTO_SUCHT.getConsultingType())
+            .build();
+
+    User result =
+        createUserFacade.updateIdentityAndCreateAccount(
+            USER_ID,
+            ordinary,
+            RegistrationType.REGISTERED,
+            new RecoveryPolicySnapshot("LOGIN_PASSWORD", 3));
+
+    assertThat(result.getTermsAndConditionsConfirmation(), org.hamcrest.Matchers.notNullValue());
+    assertThat(result.getDataPrivacyConfirmation(), org.hamcrest.Matchers.notNullValue());
   }
 
   @Test
@@ -1664,6 +1776,7 @@ public class CreateUserFacadeTest {
             .email(USER_DTO_SUCHT.getEmail())
             .username("katze_sam_4821")
             .postcode("00000")
+            .anonymousStyle(true)
             .consultingType(USER_DTO_SUCHT.getConsultingType())
             .build();
 
@@ -1715,7 +1828,7 @@ public class CreateUserFacadeTest {
     lenient()
         .when(matrixSynapseService.createUser(anyString(), anyString(), anyString()))
         .thenReturn(ResponseEntity.ok(matrixResponseBody));
-    lenient().when(matrixSynapseService.deactivateUser(anyString())).thenReturn(true);
+    lenient().when(matrixSynapseService.deactivateUser(anyString(), anyBoolean())).thenReturn(true);
     return user;
   }
 
@@ -1753,7 +1866,7 @@ public class CreateUserFacadeTest {
         .initializeNewSession(any(), any(), any(ExtendedConsultingTypeResponseDTO.class));
     verify(welcomeEmailService, never()).sendWelcomeEmail(any(), any());
     verify(identityAccountRemover, never()).rollbackUser(anyString());
-    verify(matrixSynapseService, never()).deactivateUser(anyString());
+    verify(matrixSynapseService, never()).deactivateUser(anyString(), anyBoolean());
   }
 
   @Test
@@ -1839,7 +1952,7 @@ public class CreateUserFacadeTest {
     // No waiting place was opened, and all three stores are cleaned — the chat identity too,
     // which the former guest-only rollback left behind.
     org.mockito.Mockito.verifyNoInteractions(anonymousConversationCreatorService);
-    verify(matrixSynapseService).deactivateUser("@" + GUEST_HANDLE + ":matrix.example.org");
+    verify(matrixSynapseService).deactivateUser("@" + GUEST_HANDLE + ":matrix.example.org", false);
     verify(userService).deleteUser(user);
     verify(identityAccountRemover).rollbackUser(USER_ID);
   }
@@ -1860,8 +1973,25 @@ public class CreateUserFacadeTest {
                 guestRegistration(), RegistrationType.ANONYMOUS));
 
     verify(sessionService).deleteSession(staleSession);
-    verify(matrixSynapseService).deactivateUser("@" + GUEST_HANDLE + ":matrix.example.org");
+    verify(matrixSynapseService).deactivateUser("@" + GUEST_HANDLE + ":matrix.example.org", false);
     verify(userService).deleteUser(user);
     verify(identityAccountRemover).rollbackUser(USER_ID);
+  }
+
+  /** Their login can be gone while the chat account is not erased yet. */
+  @Test
+  void aNameThatADeletedCounsellorsRowStillHoldsIsTaken() {
+    var transcoder = new de.caritas.cob.userservice.api.helper.UsernameTranscoder();
+    var held = transcoder.encodeUsername(transcoder.decodeUsername(USER_DTO_SUCHT.getUsername()));
+    when(consultantService.isUsernameHeldByDeletedConsultant(held)).thenReturn(true);
+
+    var refused =
+        assertThrows(
+            CustomValidationHttpStatusException.class,
+            () -> createUserFacade.createUserAccountWithInitializedConsultingType(USER_DTO_SUCHT));
+
+    assertThat(
+        refused.getCustomHttpHeaders().getFirst("X-Reason"), is(USERNAME_NOT_AVAILABLE.name()));
+    org.mockito.Mockito.verifyNoInteractions(identityClient);
   }
 }

@@ -228,7 +228,12 @@ public class EmailNotificationFacade {
 
   /** Frontend#1979: effective Admin "Berechtigungen" for advice-seeker e-mail. */
   private boolean traegerAllowsAdviceSeekerEmail(Session session, User user) {
-    Long tenantId = user == null ? null : user.getTenantId();
+    // The conversation's Träger decides, not the one the account is registered with
+    // (ORISO-Frontend#3066).
+    Long tenantId =
+        session != null && session.getTenantId() != null
+            ? session.getTenantId()
+            : user == null ? null : user.getTenantId();
     var tenant =
         tenantId == null || tenantId <= 0
             ? tenants.getSingleTenancyTenantDataFresh()
@@ -236,6 +241,20 @@ public class EmailNotificationFacade {
     // Unreadable policy: no mail rather than one the Träger may have forbidden.
     return tenant != null
         && AskerNotificationChannelPolicy.emailAllowed(session, tenant.getSettings());
+  }
+
+  /**
+   * The Träger the advice seeker is written to in: that of their conversation, which may be another
+   * one than where they registered (ORISO-Frontend#3066).
+   */
+  private static Long recipientTenantId(User user, Session session) {
+    boolean ownSession =
+        session != null
+            && session.getTenantId() != null
+            && session.getUser() != null
+            && user.getUserId() != null
+            && user.getUserId().equals(session.getUser().getUserId());
+    return ownSession ? session.getTenantId() : user.getTenantId();
   }
 
   private boolean shouldSendReassignmentNotificationForAdviceSeeker(User user) {
@@ -306,7 +325,7 @@ public class EmailNotificationFacade {
       }
 
       emailBrand.platformName();
-      Long recipientTenantId = user.getTenantId();
+      Long recipientTenantId = recipientTenantId(user, session);
       Long requestTenantId = tenantData == null ? null : tenantData.getTenantId();
       if (requestTenantId == null && !multiTenancyEnabled) {
         requestTenantId = recipientTenantId;

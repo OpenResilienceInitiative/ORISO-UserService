@@ -13,6 +13,7 @@ import de.caritas.cob.userservice.api.model.User;
 import de.caritas.cob.userservice.api.port.out.AgencyInviteLinkRepository;
 import de.caritas.cob.userservice.api.port.out.IdentityAccountRemover;
 import de.caritas.cob.userservice.api.port.out.MatrixCallBindingRepository;
+import de.caritas.cob.userservice.api.port.out.MediaAiConsentRepository;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
 import de.caritas.cob.userservice.api.port.out.UserRepository;
 import de.caritas.cob.userservice.api.service.agencyinvitelink.InviteLinkKind;
@@ -67,6 +68,7 @@ public class DirectLinkTemporaryAccountCleanup {
   private final @NonNull IdentityAccountRemover identityAccountRemover;
   private final @NonNull TemporaryAccountExpiryPolicy expiryPolicy;
   private final @NonNull CallIdentityErasure callIdentityErasure;
+  private final @NonNull MediaAiConsentRepository mediaAiConsents;
 
   /** Ids of live direct-link temporary accounts whose own lifetime is over at {@code now}. */
   @Transactional(readOnly = true)
@@ -94,6 +96,13 @@ public class DirectLinkTemporaryAccountCleanup {
       return expiryPolicy.isDue(snapshot, user.getCreateDate(), facts, now);
     }
     var sessions = sessionRepository.findByUser(user);
+    // ADR-049: a chat the guest deleted can be undone until its date, so the account stays. A call
+    // account keeps its hard lifetime.
+    if (snapshot != null
+        && !snapshot.isCall()
+        && sessions.stream().anyMatch(Session::isDeletionPending)) {
+      return false;
+    }
     var facts = factsOf(sessions);
     if (!expiryPolicy.isDue(snapshot, user.getCreateDate(), facts, now)) {
       return false;
@@ -202,6 +211,8 @@ public class DirectLinkTemporaryAccountCleanup {
             error(userId, DeletionTargetType.DATABASE, "Unable to delete call identities"));
       }
     }
+    // ORISO-Frontend #2976: the row stays as a tombstone, so nothing else would remove these.
+    mediaAiConsents.deleteByUserId(userId);
     snapshot.setRedactId(null);
     snapshot.setDeletedAt(now);
     userRepository.save(user);
@@ -241,6 +252,8 @@ public class DirectLinkTemporaryAccountCleanup {
           .toList();
     }
     return sessionRepository.findByUser(user).stream()
+        // A chat waiting for its deletion may be closed for writing; its purge removes the room.
+        .filter(session -> !session.isDeletionPending())
         .map(Session::getMatrixRoomId)
         .filter(Objects::nonNull)
         .filter(room -> !room.isBlank())
@@ -280,7 +293,10 @@ public class DirectLinkTemporaryAccountCleanup {
   private ConversationFacts factsOf(List<Session> sessions) {
     var closed =
         !sessions.isEmpty()
-            && sessions.stream().allMatch(session -> CLOSED.contains(session.getStatus()));
+            && sessions.stream()
+                .allMatch(
+                    session ->
+                        CLOSED.contains(session.getStatus()) && !session.isDeletionPending());
     var lastActivity =
         sessions.stream()
             .flatMap(

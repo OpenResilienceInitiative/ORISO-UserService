@@ -27,6 +27,12 @@ public interface SessionRoomGateway {
   String createUser(String username, String password, String displayName)
       throws MatrixCreateUserException;
 
+  /**
+   * Sets an account's chat display name. False when the homeserver did not confirm it; an account
+   * found by its localpart may still show an earlier holder's name, so it is not used then.
+   */
+  boolean updateUserDisplayName(String matrixUserId, String displayName);
+
   void inviteUser(String roomId, String userId, String accessToken)
       throws MatrixInviteUserException;
 
@@ -63,4 +69,10 @@ public interface SessionRoomGateway {
   boolean isConfirmedOutOfRoom(String roomId, String matrixUserId);
 
   String userIdFor(String localpart);
+
+  /**
+   * True only when the homeserver confirms an active account under this id. A login-as-user probe
+   * is no such proof: Synapse answers it for a deactivated, even erased, account too.
+   */
+  boolean isUsableAccount(String matrixUserId);
 }

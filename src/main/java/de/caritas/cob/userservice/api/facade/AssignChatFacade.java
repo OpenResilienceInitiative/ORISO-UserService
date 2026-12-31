@@ -14,6 +14,7 @@ import de.caritas.cob.userservice.api.model.User;
 import de.caritas.cob.userservice.api.model.UserChat;
 import de.caritas.cob.userservice.api.port.out.UserChatRepository;
 import de.caritas.cob.userservice.api.service.ChatService;
+import de.caritas.cob.userservice.api.service.archive.CircleDeletionGuard;
 import de.caritas.cob.userservice.api.service.chat.GroupChatInviteTokens;
 import de.caritas.cob.userservice.api.service.chat.GroupCounsellingDpaPolicy;
 import de.caritas.cob.userservice.api.service.chat.MembersOnlyChatAccess;
@@ -62,6 +63,7 @@ public class AssignChatFacade {
     Chat chat = chatService.getChat(chatId).orElseThrow(() -> invalidInvite(HttpStatus.NOT_FOUND));
     if (ChatConverter.conversationTypeOf(chat) != ConversationType.SELF_HELP
         || !GroupChatInviteTokens.matches(chat.getInviteToken(), inviteToken)
+        || chat.isDeletionPending()
         || membersOnlyChatAccess.concerns(chat)) {
       throw invalidInvite(HttpStatus.FORBIDDEN);
     }
@@ -77,11 +79,12 @@ public class AssignChatFacade {
     if (membersOnlyChatAccess.concerns(chat)) {
       throw new ForbiddenException("Chat %s cannot be joined", chat.getId());
     }
+    CircleDeletionGuard.requireNotDeleted(chat);
     User user = getUser(authenticatedUser);
     if (userChats.findByChatAndUser(chat, user).isPresent()) {
       throw new ConflictException("User is already assigned to chat");
     }
-    groupCounsellingDpaPolicy.requireAuthorizedEnrolment(chat, user.getMatrixUserId());
+    groupCounsellingDpaPolicy.requireNewAdviceSeeker(chat, user.getMatrixUserId());
     chatService.saveUserChatRelation(UserChat.builder().user(user).chat(chat).build());
     appointmentEvents.recordMemberJoined(chat, RecipientRole.PARTICIPANT, user.getUserId());
   }

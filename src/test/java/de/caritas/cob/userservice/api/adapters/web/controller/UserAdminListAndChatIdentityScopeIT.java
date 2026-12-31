@@ -236,7 +236,7 @@ class UserAdminListAndChatIdentityScopeIT {
     fixtures.removeAll();
   }
 
-  // --- GET /useradmin/consultants -----------------------------------------------------------
+  // GET /useradmin/consultants
 
   @Test
   @AsTenantAdmin
@@ -341,7 +341,7 @@ class UserAdminListAndChatIdentityScopeIT {
         .doesNotContain(foreignTenantSession.getUser().getUserId());
   }
 
-  // --- GET /useradmin/sessions --------------------------------------------------------------
+  // GET /useradmin/sessions
 
   @Test
   @AsTenantAdmin
@@ -441,7 +441,7 @@ class UserAdminListAndChatIdentityScopeIT {
         .doesNotContain(otherAgencyAsker.getUserId());
   }
 
-  // --- POST /useradmin/consultants/{id}/chat-identity ---------------------------------------
+  // POST /useradmin/consultants/{id}/chat-identity
 
   @Test
   @AsAgencyAdmin
@@ -487,7 +487,7 @@ class UserAdminListAndChatIdentityScopeIT {
         .isEqualTo("@" + ownChatlessConsultant.getUsername() + ":synthetic.oriso.test");
   }
 
-  // --- helpers ------------------------------------------------------------------------------
+  // helpers
 
   private String contentOf(MockHttpServletRequestBuilder request) throws Exception {
     var result = mockMvc.perform(request).andReturn();

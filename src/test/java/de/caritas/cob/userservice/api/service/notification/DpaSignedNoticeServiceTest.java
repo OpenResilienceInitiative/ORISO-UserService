@@ -4,13 +4,16 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.inOrder;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -21,9 +24,12 @@ import de.caritas.cob.userservice.api.config.observability.DpaSignedNoticeMetric
 import de.caritas.cob.userservice.api.exception.SmtpSendException;
 import de.caritas.cob.userservice.api.exception.SmtpSendException.Category;
 import de.caritas.cob.userservice.api.exception.SmtpSendException.DeliveryDisposition;
+import de.caritas.cob.userservice.api.exception.httpresponses.ConflictException;
+import de.caritas.cob.userservice.api.helper.UserHelper;
 import de.caritas.cob.userservice.api.model.AccountInvite;
 import de.caritas.cob.userservice.api.model.Admin;
 import de.caritas.cob.userservice.api.model.DpaSignedNotice;
+import de.caritas.cob.userservice.api.model.DpaSignedNotice.NoticeRole;
 import de.caritas.cob.userservice.api.port.out.AccountInviteRepository;
 import de.caritas.cob.userservice.api.port.out.AdminRepository;
 import de.caritas.cob.userservice.api.port.out.DpaSignedNoticeRepository;
@@ -45,6 +51,7 @@ import java.util.Optional;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.BeforeEach;
@@ -613,6 +620,39 @@ class DpaSignedNoticeServiceTest {
     verify(noticeRepository, times(1)).delete(any(DpaSignedNotice.class));
     assertEquals(1.0, releasedCount("delivery_uncertain"));
     assertEquals(1.0, counter("oriso.dpa_signed_notice.dispatch", "outcome", "sent"));
+  }
+
+  /** ORISO-Admin#1624: a claim without a signing time has no next attempt, yet it is being sent. */
+  @Test
+  void anUnmarkedClaimIsNotOfferedForResendWhileItsMailIsBeingSent() {
+    givenSignatures(forwardedSignature("kc-admin-1").signedAt(null));
+    when(adminRepository.findById("kc-admin-1")).thenReturn(Optional.of(forwardingAdmin()));
+    var claimed = new AtomicReference<DpaSignedNotice>();
+    when(noticeRepository.save(any(DpaSignedNotice.class)))
+        .thenAnswer(
+            invocation -> {
+              DpaSignedNotice notice = invocation.getArgument(0);
+              notice.setId(5L);
+              if (notice.getNoticeRole() == NoticeRole.ADMIN) claimed.set(notice);
+              return notice;
+            });
+    when(noticeRepository.findById(5L)).thenAnswer(invocation -> Optional.of(claimed.get()));
+    var desk =
+        new DpaConfirmationDesk(
+            noticeRepository, service, mock(UserHelper.class), Clock.systemUTC());
+    var refusedWhileSending = new AtomicBoolean();
+    doAnswer(
+            invocation -> {
+              assertThrows(ConflictException.class, () -> desk.send(5L, null));
+              refusedWhileSending.set(true);
+              return null;
+            })
+        .when(inviteMailDispatchService)
+        .send(eq("toni@example.org"), any(), any(), any(), any(), any(), any());
+
+    service.onSignatureHint(TENANT_ID);
+
+    assertTrue(refusedWhileSending.get());
   }
 
   @Test

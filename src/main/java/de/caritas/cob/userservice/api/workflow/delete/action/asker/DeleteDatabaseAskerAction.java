@@ -11,6 +11,7 @@ import de.caritas.cob.userservice.api.port.out.UserRepository;
 import de.caritas.cob.userservice.api.workflow.delete.action.UserContentCleanup;
 import de.caritas.cob.userservice.api.workflow.delete.model.AskerDeletionWorkflowDTO;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionFailureSummary;
+import de.caritas.cob.userservice.api.workflow.delete.model.DeletionLifecycleState;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionTargetType;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionWorkflowError;
 import de.caritas.cob.userservice.api.workflow.delete.service.IdentityTombstoneService;
@@ -44,12 +45,22 @@ public class DeleteDatabaseAskerAction implements ActionCommand<AskerDeletionWor
    * account row would orphan it beyond any retry — the row is what the next scheduler run needs to
    * try again (#983, KDG epic #1010).
    *
+   * <p>The row is kept as well while the user's Matrix account is still active: it is the only
+   * record of who the account belonged to, and without it a repair could give the account to a
+   * counsellor (#1973). Guest clean-ups find their users by session, and those are gone by now, so
+   * the kept row is marked for the nightly hard delete to retry.
+   *
    * @param actionTarget the {@link AskerDeletionWorkflowDTO} with the {@link User} to delete
    */
   @Override
   public void execute(AskerDeletionWorkflowDTO actionTarget) {
     if (UserContentCleanup.failed(actionTarget.getDeletionWorkflowErrors())) {
       log.warn("Keeping user account row: unencrypted user content could not be deleted");
+      return;
+    }
+    if (matrixAccountStillActive(actionTarget)) {
+      log.warn("Keeping user account row: the Matrix account could not be deactivated");
+      markForRetry(actionTarget);
       return;
     }
     if (!deleteChatMemberships(actionTarget) || !deleteMobileTokens(actionTarget)) {
@@ -74,6 +85,28 @@ public class DeleteDatabaseAskerAction implements ActionCommand<AskerDeletionWor
                           .orElse("Unable to delete user"))
                   .timestamp(nowInUtc())
                   .build());
+    }
+  }
+
+  /** Only the account itself counts: a room that could not be purged has the room id instead. */
+  private static boolean matrixAccountStillActive(AskerDeletionWorkflowDTO actionTarget) {
+    var matrixUserId = actionTarget.getUser().getMatrixUserId();
+    return matrixUserId != null
+        && actionTarget.getDeletionWorkflowErrors().stream()
+            .anyMatch(
+                error ->
+                    error.getDeletionTargetType() == DeletionTargetType.MATRIX
+                        && matrixUserId.equals(error.getIdentifier()));
+  }
+
+  private void markForRetry(AskerDeletionWorkflowDTO actionTarget) {
+    try {
+      userRepository.markUnfinishedHardDelete(
+          actionTarget.getUser().getUserId(),
+          nowInUtc(),
+          DeletionLifecycleState.HARD_DELETE_PARTIAL_FAILURE);
+    } catch (Exception e) {
+      appendError(actionTarget, e, "Could not mark the kept user for another deletion run");
     }
   }
 

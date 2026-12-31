@@ -1,6 +1,7 @@
 package de.caritas.cob.userservice.api.service.agencyinvitelink;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -132,6 +133,57 @@ class DirectInvitationServiceTest {
     when(links.findByIdAndConsultantIdAndLinkKindAndChatTypeIn(
             eq(LINK_ID), eq(OWNER_ID), eq("COUNSELLOR"), any()))
         .thenReturn(Optional.of(link));
+  }
+
+  // --- cancel an invitation nobody opened (UserService#2035) ---
+
+  @Test
+  void cancelUnopened_Should_CancelTheAppointment_When_TheOwnersLinkMeetsAtIt() {
+    ownsTheAppointment();
+
+    service.cancelUnopenedAppointment(owner, appointment.getId());
+
+    assertThat(appointment.getStatus()).isEqualTo(SessionAppointment.Status.CANCELLED);
+    verify(appointments).save(appointment);
+  }
+
+  @Test
+  void cancelUnopened_Should_ChangeNothing_When_AlreadyCancelled() {
+    appointment.setStatus(SessionAppointment.Status.CANCELLED);
+    ownsTheAppointment();
+
+    service.cancelUnopenedAppointment(owner, appointment.getId());
+
+    verify(appointments, never()).save(any());
+    verify(statistics, never()).retract(any());
+  }
+
+  @Test
+  void cancelUnopened_Should_AnswerNotFound_When_AnotherCounsellorAsks() {
+    ownsTheAppointment();
+    var other = new Consultant();
+    other.setId("owner-2");
+
+    assertThatThrownBy(() -> service.cancelUnopenedAppointment(other, appointment.getId()))
+        .isInstanceOf(NotFoundException.class);
+    assertThat(appointment.getStatus()).isEqualTo(SessionAppointment.Status.SCHEDULED);
+    verify(links, never()).findByAppointmentIdForUpdate(any());
+  }
+
+  @Test
+  void cancelUnopened_Should_Refuse_When_TheInvitationWasOpenedMeanwhile() {
+    appointment.setSession(session(SESSION_ID, "asker-1"));
+    ownsTheAppointment();
+
+    assertThatThrownBy(() -> service.cancelUnopenedAppointment(owner, appointment.getId()))
+        .isInstanceOf(ConflictException.class);
+    assertThat(appointment.getStatus()).isEqualTo(SessionAppointment.Status.SCHEDULED);
+  }
+
+  private void ownsTheAppointment() {
+    when(links.existsByAppointmentIdAndConsultantIdAndLinkKindAndChatTypeIn(
+            eq(appointment.getId()), eq(OWNER_ID), eq("COUNSELLOR"), any()))
+        .thenReturn(true);
   }
 
   // --- attach (create with appointment) ---
@@ -322,6 +374,19 @@ class DirectInvitationServiceTest {
     assertThatThrownBy(() -> service.change(link, start, start.plusHours(1), null))
         .isInstanceOf(ConflictException.class);
     verify(appointments, never()).save(any());
+  }
+
+  @Test
+  void requireAppointmentNotCancelled_Should_Refuse_When_TheAppointmentIsCancelled() {
+    appointment.setStatus(SessionAppointment.Status.CANCELLED);
+
+    assertThatThrownBy(() -> service.requireAppointmentNotCancelled(link))
+        .isInstanceOf(DirectLinkAppointmentCancelledException.class);
+  }
+
+  @Test
+  void requireAppointmentNotCancelled_Should_Pass_When_TheAppointmentStands() {
+    assertThatCode(() -> service.requireAppointmentNotCancelled(link)).doesNotThrowAnyException();
   }
 
   /** The shared conversation of an invitation is archived at its end; it may still be moved. */

@@ -1,10 +1,11 @@
 package de.caritas.cob.userservice.api.service.sessionlist;
 
+import static de.caritas.cob.userservice.api.helper.CustomLocalDateTime.toUtcTimestamp;
+
 import de.caritas.cob.userservice.api.adapters.web.dto.ConsultantSessionResponseDTO;
 import de.caritas.cob.userservice.api.facade.userdata.ConsultantDataFacade;
 import de.caritas.cob.userservice.api.model.Consultant;
 import de.caritas.cob.userservice.api.service.matrix.MatrixRoomMembershipProvider;
-import java.sql.Timestamp;
 import java.util.List;
 import java.util.Set;
 import lombok.NonNull;
@@ -43,7 +44,7 @@ public class ConsultantChatEnricher {
           chat.setMessagesRead(true);
           if (chat.getStartDateWithTime() != null) {
             consultantSessionResponseDTO.setLatestMessage(
-                Timestamp.valueOf(chat.getStartDateWithTime()));
+                toUtcTimestamp(chat.getStartDateWithTime()));
           }
         });
 

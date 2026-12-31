@@ -11,6 +11,7 @@ import de.caritas.cob.userservice.api.model.ConsultantSessionCandidate;
 import de.caritas.cob.userservice.api.model.Session;
 import de.caritas.cob.userservice.api.model.Session.SessionStatus;
 import de.caritas.cob.userservice.api.port.out.ConsultantSessionListRepository;
+import de.caritas.cob.userservice.api.service.chat.CrossTraegerNames;
 import de.caritas.cob.userservice.api.service.chat.MembersOnlyChatAccess;
 import de.caritas.cob.userservice.api.service.session.SessionMapper;
 import de.caritas.cob.userservice.api.tenant.TenantContext;
@@ -43,6 +44,7 @@ public class ConsultantSessionReader {
 
   private final ConsultantSessionListRepository sessions;
   private final MembersOnlyChatAccess membersOnly;
+  private final CrossTraegerNames names;
 
   @Transactional(readOnly = true)
   public List<ConsultantSessionCandidate> candidates(Consultant viewer, View view) {
@@ -86,7 +88,7 @@ public class ConsultantSessionReader {
                         : personalPage(viewer, batch))
             .toList();
     var excluded = membersOnly.excludedSessionIds(selected, viewer);
-    var mapper = new SessionMapper();
+    var mapper = new SessionMapper(names.shownFor(selected));
     return selected.stream()
         .filter(row -> !excluded.contains(row.getId()))
         .collect(Collectors.toMap(Session::getId, mapper::toConsultantSessionDto));

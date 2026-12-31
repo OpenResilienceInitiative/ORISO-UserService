@@ -282,10 +282,8 @@ class SessionSupervisorControllerTest {
             any(), any(), any(), any(), any(), any(), org.mockito.ArgumentMatchers.anyBoolean());
   }
 
-  // ---------------------------------------------------------------------------
   // ADR-002 §2 / #1201: both supervisor entries are addressed to the advice seeker
   // (session.getUser()), so neither may name the colleague who joined or left their case.
-  // ---------------------------------------------------------------------------
 
   @Test
   void addSupervisor_Should_NotFallBackToTheRealName_When_TheSupervisorHasNoPseudonym() {
@@ -392,6 +390,21 @@ class SessionSupervisorControllerTest {
     assertEquals("added-by-3", dto.getAddedByConsultantId());
     assertEquals("room-77", dto.getMatrixRoomId());
     assertEquals("note-30", dto.getNotes());
+  }
+
+  /** ORISO-Frontend#2974: the account that added them is deleted, and the case has no owner. */
+  @Test
+  void getSupervisors_addedByADeletedAccount_leavesAddedByNull() {
+    var first = supervisor(33L, "sup-6", "added-by-6", "Display Six", "Full Six", user("u-6"));
+    first.setAddedByConsultant(null);
+    var current = consultant("current-1", "Current");
+    when(userAccountService.retrieveValidatedConsultant()).thenReturn(current);
+    when(sessionSupervisorFacade.getSupervisors(81L, current)).thenReturn(List.of(first));
+
+    var response = controller.getSupervisors(81L);
+
+    assertNull(response.getBody().get(0).getAddedByConsultantId());
+    assertEquals("sup-6", response.getBody().get(0).getSupervisorConsultantId());
   }
 
   @Test

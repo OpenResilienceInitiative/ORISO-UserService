@@ -14,7 +14,6 @@ import de.caritas.cob.userservice.api.service.temporaryaccount.TemporaryAccountS
 import java.util.Optional;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
-import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
@@ -22,7 +21,12 @@ import org.mockito.junit.jupiter.MockitoExtension;
 class TemporaryAccountSettingsServiceTest {
 
   @Mock private TemporaryAccountSettingsRepository repository;
-  @InjectMocks private TemporaryAccountSettingsService service;
+  private TemporaryAccountSettingsService service;
+
+  @org.junit.jupiter.api.BeforeEach
+  void setUp() {
+    service = new TemporaryAccountSettingsService(repository);
+  }
 
   private static TemporaryAccountSettingsValues values(
       Integer afterMinutes,

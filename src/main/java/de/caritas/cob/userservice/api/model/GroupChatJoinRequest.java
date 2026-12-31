@@ -62,6 +62,13 @@ public class GroupChatJoinRequest {
     CANCELLED
   }
 
+  /** The ready-made answer of a counsellor who cannot talk now (ORISO-Frontend#2584). */
+  public enum DeclineReply {
+    CANNOT_TALK,
+    IN_MEETING,
+    CALL_LATER
+  }
+
   public enum Via {
     INVITE_LINK,
     DIRECT_LINK,
@@ -146,6 +153,15 @@ public class GroupChatJoinRequest {
    */
   @Column(name = "waiting_seen_at")
   private LocalDateTime waitingSeenAt;
+
+  /** Set only when the counsellor declined with a ready-made reply (ORISO-Frontend#2584). */
+  @Enumerated(EnumType.STRING)
+  @Column(name = "decline_reply", length = 16)
+  private DeclineReply declineReply;
+
+  /** When the counsellor wants to call back (UTC); only together with {@link #declineReply}. */
+  @Column(name = "call_back_at")
+  private LocalDateTime callBackAt;
 
   public boolean isPending() {
     return status == Status.PENDING;

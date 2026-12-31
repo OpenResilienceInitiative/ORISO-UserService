@@ -151,3 +151,35 @@ applies to the local load scripts and does not change the server runtime.
 ```sh
 python3 -m pytest -q tests/contracts tests/ci tests/load
 ```
+
+### Post-merge regressions from #1959
+
+On dev at cbc21c3b1, the initial five test classes had 15 failing cases out of 35
+with the new assertions and paging fixtures. These include expectations about
+outgoing requests. They represent four concerns. A separate Berlin run also
+exposed incorrect timestamps for advice seekers.
+
+- Compare chat ordering keys and returned timestamps in UTC, including the day
+  clocks change in Berlin. Enquiry dates keep their calendar day at UTC midnight.
+- Read agency IDs in ascending order. Each subsequent offset page repeats at
+  least the previous final ID. Abort on inconsistent overlap, totals or order
+  before using the list in a report or cascade. This costs some extra rows and
+  cannot detect every concurrent change. A consistent snapshot would require
+  support from AgencyService.
+- Treat only an explicit zero from GET_LOCK as contention. A missing row or
+  SQL NULL must propagate as a database error.
+- Count lifecycle reads at the HTTP boundary. Human and mixed roles still go
+  through locked admission. Only a purely technical account with no lifecycle
+  record skips it. Check background reads separately from deliberate activity.
+
+Run the focused checks from the repository root with Java 21. Use a disposable
+MariaDB for the final command with the repository's integration settings.
+
+```sh
+./mvnw -B -Dtest='MariaDbNamedLockTest,SessionListTimeZoneTest,AgencyAdminServiceTest,AccountInactivityHttpTest,ConsultantChatEnricherTest,UserSessionListServiceTest,ConsultantSessionOrderTest,ConsultantSessionEnricherTest,ConsultantListPageTest,AccountInactivity*Test,AdminAgencyRelationServiceTest,ConsultantAgencyAdminServiceTest,TenantDeletionCascadeServiceTest,ChatListServiceTest,DatabaseMemberSetLockTest,TutorialProgressServiceTest,CustomLocalDateTimeTest' test
+for zone in Europe/Berlin America/Los_Angeles; do
+  JAVA_TOOL_OPTIONS="${JAVA_TOOL_OPTIONS:-} -Duser.timezone=$zone" \
+    ./mvnw -B -Dtest='SessionListTimeZoneTest,ConsultantChatEnricherTest,UserSessionListServiceTest,ConsultantSessionOrderTest,ConsultantListPageTest' surefire:test
+done
+./mvnw -B -Dtest=TutorialProgressServiceMariaDbReplicaIT,ChatMembersOnlyMariaDbIT surefire:test@integration-tests
+```

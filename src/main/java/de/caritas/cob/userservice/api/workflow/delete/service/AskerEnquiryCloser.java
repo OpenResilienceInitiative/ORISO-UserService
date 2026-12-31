@@ -2,6 +2,7 @@ package de.caritas.cob.userservice.api.workflow.delete.service;
 
 import de.caritas.cob.userservice.api.model.User;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
+import de.caritas.cob.userservice.api.tenant.TenantContext;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import lombok.NonNull;
@@ -30,7 +31,11 @@ public class AskerEnquiryCloser {
       return 0;
     }
     int closed =
-        sessionRepository.closeUnassignedEnquiries(asker, LocalDateTime.now(ZoneOffset.UTC));
+        // In every Träger the person asked (ORISO-Frontend#3066): the account goes for all of them.
+        TenantContext.supplyAcrossTenants(
+            () ->
+                sessionRepository.closeUnassignedEnquiries(
+                    asker, LocalDateTime.now(ZoneOffset.UTC)));
     if (closed > 0) {
       log.info(
           "Closed {} open enquiries of advice seeker {} marked for deletion",

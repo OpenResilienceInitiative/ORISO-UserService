@@ -51,7 +51,10 @@ class MatrixSessionAssignmentGatewayTest {
     when(matrixSynapseService.setUserPowerLevel(ROOM_ID, NEW_MXID, 100, OLD_TOKEN))
         .thenReturn(true);
 
-    gateway.prepareAssignment(session, newConsultant);
+    var promote = gateway.prepareAssignment(session, newConsultant);
+    verify(matrixSynapseService, org.mockito.Mockito.never())
+        .setUserPowerLevel(ROOM_ID, NEW_MXID, 100, OLD_TOKEN);
+    assertThat(promote.getAsBoolean()).isTrue();
 
     verify(matrixSynapseService).inviteUserToRoom(ROOM_ID, NEW_MXID, OLD_TOKEN);
     verify(matrixSynapseService).joinRoom(ROOM_ID, NEW_TOKEN);

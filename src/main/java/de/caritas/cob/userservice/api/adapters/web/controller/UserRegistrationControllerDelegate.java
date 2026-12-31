@@ -26,6 +26,7 @@ import de.caritas.cob.userservice.api.port.in.Messaging;
 import de.caritas.cob.userservice.api.service.archive.SessionDeleteService;
 import de.caritas.cob.userservice.api.service.auth.MagicLinkLoginService;
 import de.caritas.cob.userservice.api.service.auth.PasswordResetService;
+import de.caritas.cob.userservice.api.service.botprotection.AltchaService;
 import de.caritas.cob.userservice.api.service.session.SessionService;
 import de.caritas.cob.userservice.api.service.user.UserAccountService;
 import lombok.NonNull;
@@ -57,6 +58,7 @@ class UserRegistrationControllerDelegate {
   private final @NonNull MagicLinkLoginService magicLinkLoginService;
   private final @NonNull PasswordResetService passwordResetService;
   private final @NonNull SessionDeleteService sessionDeleteService;
+  private final @NonNull AltchaService altchaService;
 
   ResponseEntity<Void> userExists(String username) {
     val usernameAvailable = identityManager.isUsernameAvailable(username);
@@ -108,6 +110,9 @@ class UserRegistrationControllerDelegate {
     if (!userHelper.isUsernameValid(user.getUsername())) {
       throw new BadRequestException("Username is invalid");
     }
+    // ORISO-Helm#99: before an account, a session and a room exist, and after the checks above, so
+    // a request that is refused anyway does not use up a solution.
+    altchaService.requireSolved(user.getAltcha());
     user.setNewUserAccount(true);
     var sessionId = createUserFacade.createUserAccountWithInitializedConsultingType(user);
 

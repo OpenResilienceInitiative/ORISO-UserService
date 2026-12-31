@@ -755,7 +755,9 @@ class ChatMatrixRoomRotationMariaDbIT {
             cleanup,
             entityManager,
             org.mockito.Mockito.mock(
-                de.caritas.cob.userservice.api.service.matrix.GroupModeratorPowerService.class));
+                de.caritas.cob.userservice.api.service.matrix.GroupModeratorPowerService.class),
+            org.mockito.Mockito.mock(
+                de.caritas.cob.userservice.api.service.chat.TechnicalSessionHome.class));
     var worker = java.util.concurrent.Executors.newSingleThreadExecutor();
     var transfer =
         new java.util.concurrent.atomic.AtomicReference<java.util.concurrent.Future<?>>();

@@ -32,6 +32,7 @@ class SessionDeleteServiceTest {
   @InjectMocks SessionDeleteService sessionDeleteService;
 
   @Mock ActionsRegistry actionsRegistry;
+  @Mock CaseSideRooms caseSideRooms;
   @Mock de.caritas.cob.userservice.api.service.livechat.LiveChatAccountClaimService claims;
 
   @org.junit.jupiter.api.BeforeEach
@@ -66,6 +67,64 @@ class SessionDeleteServiceTest {
   de.caritas.cob.userservice.api.service.agencyinvitelink.DirectInvitationExpiryService
       invitationEnd;
 
+  @Mock
+  de.caritas.cob.userservice.api.workflow.delete.service.SupervisionRoomPurge supervisionRoomPurge;
+
+  @org.junit.jupiter.api.BeforeEach
+  void supervisorsCanLeave() {
+    org.mockito.Mockito.lenient()
+        .when(supervisionRoomPurge.releaseSupervisors(any(), any()))
+        .thenReturn(true);
+  }
+
+  @Mock PendingSessionDeletionService pendingSessionDeletionService;
+
+  @Mock
+  de.caritas.cob.userservice.api.service.sessionappointment
+          .SeekerChatDeletionAppointmentCancellation
+      appointmentCancellation;
+
+  @Mock de.caritas.cob.userservice.api.adapters.matrix.MatrixSynapseService matrixSynapseService;
+
+  /**
+   * ADR-049: deleted means nobody can read it any more: the purge removes the Matrix room first,
+   * then the session, keeping the session for the next run when a step fails. The advice seeker's
+   * account stays.
+   */
+  @Test
+  void purgeArchivedChat_Should_purgeTheRoomFirst_thenDelete_andKeepTheAccount() {
+    var sessionId = givenAPresentSession(true);
+    var session = sessionService.getSession(sessionId).orElseThrow();
+    session.setMatrixRoomId("!room:oriso");
+    when(matrixSynapseService.purgeRoom("!room:oriso")).thenReturn(true);
+    var delete = givenActionRegistryDeletesSession();
+
+    var errors = sessionDeleteService.purgeArchivedChat(session);
+
+    org.assertj.core.api.Assertions.assertThat(errors).isEmpty();
+    var order = org.mockito.Mockito.inOrder(matrixSynapseService, delete);
+    order.verify(matrixSynapseService).purgeRoom("!room:oriso");
+    order
+        .verify(delete)
+        .executeActions(
+            org.mockito.ArgumentMatchers.argThat(
+                SessionDeletionWorkflowDTO::isKeepSessionOnChildFailure));
+    verify(actionsRegistry, org.mockito.Mockito.never()).buildContainerForType(User.class);
+  }
+
+  @Test
+  void purgeArchivedChat_Should_keepTheSession_When_theRoomCannotBePurged() {
+    var sessionId = givenAPresentSession(false);
+    var session = sessionService.getSession(sessionId).orElseThrow();
+    session.setMatrixRoomId("!room:oriso");
+    when(matrixSynapseService.purgeRoom("!room:oriso")).thenReturn(false);
+
+    var errors = sessionDeleteService.purgeArchivedChat(session);
+
+    org.assertj.core.api.Assertions.assertThat(errors).hasSize(1);
+    org.mockito.Mockito.verifyNoInteractions(actionsRegistry);
+  }
+
   /** CodeRabbit on PR #1648: the room outlives the deletion, the invited people must not. */
   @Test
   void deleteSession_Should_TakeTheInvitedPeopleOutOfTheRoom_BeforeDeleting() {
@@ -96,6 +155,61 @@ class SessionDeleteServiceTest {
     org.mockito.Mockito.verifyNoInteractions(matrixSessionSystemMessageService);
   }
 
+  /**
+   * #1117: the supervision side room goes with the chat. While Synapse has not finished purging it
+   * the session stays; the request fails so the user can try again, and nothing that cannot be
+   * rolled back (the identity deactivation, the counsellor's placeholder) has happened yet.
+   */
+  @Test
+  void deleteSession_Should_failAndKeepTheIdentity_When_theSessionWasNotDeletedCompletely() {
+    var sessionId = givenAPresentSession(true);
+    var delete = givenActionRegistryDeletesSession();
+    org.mockito.Mockito.doAnswer(
+            invocation -> {
+              SessionDeletionWorkflowDTO dto = invocation.getArgument(0);
+              dto.getDeletionWorkflowErrors()
+                  .add(
+                      de.caritas.cob.userservice.api.workflow.delete.model.DeletionWorkflowError
+                          .builder()
+                          .reason("Supervision side room not purged yet")
+                          .build());
+              return null;
+            })
+        .when(delete)
+        .executeActions(any(SessionDeletionWorkflowDTO.class));
+
+    org.junit.jupiter.api.Assertions.assertThrows(
+        de.caritas.cob.userservice.api.exception.httpresponses.ServiceUnavailableException.class,
+        () -> sessionDeleteService.deleteSession(sessionId));
+
+    verify(actionsRegistry, org.mockito.Mockito.never()).buildContainerForType(User.class);
+    org.mockito.Mockito.verifyNoInteractions(deletedAskerSessionService);
+    // The counsellor is not told the advice seeker left a chat that still exists.
+    org.mockito.Mockito.verifyNoInteractions(matrixSessionSystemMessageService);
+  }
+
+  /** Only a row that is gone counts: a session kept without a recorded error still fails. */
+  @Test
+  void deleteSession_Should_fail_When_theSessionWasKeptWithoutAnyWorkflowError() {
+    var sessionId = givenAPresentSession(true);
+    var delete = givenActionRegistryDeletesSession();
+    org.mockito.Mockito.doAnswer(
+            invocation -> {
+              SessionDeletionWorkflowDTO dto = invocation.getArgument(0);
+              return null;
+            })
+        .when(delete)
+        .executeActions(any(SessionDeletionWorkflowDTO.class));
+
+    org.junit.jupiter.api.Assertions.assertThrows(
+        de.caritas.cob.userservice.api.exception.httpresponses.ServiceUnavailableException.class,
+        () -> sessionDeleteService.deleteSession(sessionId));
+
+    verify(actionsRegistry, org.mockito.Mockito.never()).buildContainerForType(User.class);
+    org.mockito.Mockito.verifyNoInteractions(deletedAskerSessionService);
+    org.mockito.Mockito.verifyNoInteractions(matrixSessionSystemMessageService);
+  }
+
   @Test
   void deleteSessionAndInactiveUser_Should_ReturnOK_When_SessionIdIsKnown() {
     var sessionId = givenAPresentSession(false);
@@ -107,6 +221,52 @@ class SessionDeleteServiceTest {
     verify(actionContainer).executeActions(any(SessionDeletionWorkflowDTO.class));
     verify(actionsRegistry).buildContainerForType(SessionDeletionWorkflowDTO.class);
     verifyNoMoreInteractions(actionsRegistry);
+  }
+
+  /** The row could not be deleted: the guest still has a chat, so their account stays active. */
+  @Test
+  void deleteSession_Should_notDeactivateTheAccount_When_theSessionRowCouldNotBeDeleted() {
+    var sessionId = givenAPresentSession(true);
+    @SuppressWarnings("unchecked")
+    var container = (ActionContainer<SessionDeletionWorkflowDTO>) mock(ActionContainer.class);
+    when(container.addActionToExecute(DeleteSingleRoomAndSessionAction.class))
+        .thenReturn(container);
+    when(actionsRegistry.buildContainerForType(SessionDeletionWorkflowDTO.class))
+        .thenReturn(container);
+    org.mockito.Mockito.doAnswer(
+            call -> {
+              SessionDeletionWorkflowDTO dto = call.getArgument(0);
+              dto.getDeletionWorkflowErrors()
+                  .add(
+                      de.caritas.cob.userservice.api.workflow.delete.model.DeletionWorkflowError
+                          .builder()
+                          .reason("Unable to delete session")
+                          .build());
+              return null;
+            })
+        .when(container)
+        .executeActions(any(SessionDeletionWorkflowDTO.class));
+
+    org.junit.jupiter.api.Assertions.assertThrows(
+        de.caritas.cob.userservice.api.exception.httpresponses.ServiceUnavailableException.class,
+        () -> sessionDeleteService.deleteSession(sessionId));
+
+    verify(actionsRegistry, org.mockito.Mockito.never()).buildContainerForType(User.class);
+    org.mockito.Mockito.verifyNoInteractions(deletedAskerSessionService);
+  }
+
+  /** A failed step keeps the chat, so the counsellor can try again and nothing is left behind. */
+  @Test
+  void deleteSession_Should_askToKeepTheChat_When_aCleanupStepFails() {
+    var sessionId = givenAPresentSession(false);
+    var delete = givenActionRegistryDeletesSession();
+
+    sessionDeleteService.deleteSession(sessionId);
+
+    verify(delete)
+        .executeActions(
+            org.mockito.ArgumentMatchers.argThat(
+                SessionDeletionWorkflowDTO::isKeepSessionOnChildFailure));
   }
 
   @Test
@@ -173,33 +333,120 @@ class SessionDeleteServiceTest {
             org.mockito.ArgumentMatchers.eq(MatrixSessionSystemMessageService.EndedBy.CONSULTANT));
   }
 
+  /**
+   * ORISO-Frontend#2974, ADR-049: the advice seeker's delete archives the chat read-only with a
+   * deletion date. Nothing is deleted now, the account is not deactivated, and the counsellor keeps
+   * reading until the purge runs.
+   */
   @Test
-  void deleteSession_Should_sayAdviceSeekerEndedIt_When_theAskerDeletes() {
-    var sessionId = givenAPresentSession(false);
-    givenActionRegistryDeletesSession();
-    givenTheAdviceSeekerDeletes(sessionService.getSession(sessionId).orElseThrow());
+  void deleteSession_Should_onlyArchiveWithADeletionDate_When_theAskerDeletes() {
+    var sessionId = givenAPresentSession(true);
+    var session = sessionService.getSession(sessionId).orElseThrow();
+    givenARegisteredAdviceSeekersChat(session);
+    givenTheAdviceSeekerDeletes(session);
 
     sessionDeleteService.deleteSession(sessionId);
 
-    verify(matrixSessionSystemMessageService)
-        .postUserLeftChatMessage(
-            any(Session.class),
-            org.mockito.ArgumentMatchers.eq(
-                MatrixSessionSystemMessageService.EndedBy.ADVICE_SEEKER));
+    verify(pendingSessionDeletionService).schedule(session);
+    org.mockito.Mockito.verifyNoInteractions(actionsRegistry);
+    org.mockito.Mockito.verifyNoInteractions(deletedAskerSessionService, caseSideRooms);
+  }
+
+  /**
+   * Frank's decision of 19 Dec 2026 ("Sofort absagen + Mail"): the chat's open appointments are
+   * cancelled in the same transaction that archives it, after the deletion is scheduled.
+   */
+  @Test
+  void deleteSession_Should_cancelTheChatsOpenAppointments_When_theAskerDeletes() {
+    var sessionId = givenAPresentSession(false);
+    var session = sessionService.getSession(sessionId).orElseThrow();
+    givenARegisteredAdviceSeekersChat(session);
+    givenTheAdviceSeekerDeletes(session);
+
+    sessionDeleteService.deleteSession(sessionId);
+
+    var order = org.mockito.Mockito.inOrder(pendingSessionDeletionService, appointmentCancellation);
+    order.verify(pendingSessionDeletionService).schedule(session);
+    order.verify(appointmentCancellation).cancelOpenOf(session);
+  }
+
+  /** Scheduling changes nothing else: nobody leaves the room and no "ended" card is posted. */
+  @Test
+  void deleteSession_Should_leaveTheRoomAsItIs_When_theAskersDeletionIsOnlyScheduled() {
+    var sessionId = givenAPresentSession(false);
+    var session = sessionService.getSession(sessionId).orElseThrow();
+    givenARegisteredAdviceSeekersChat(session);
+    givenTheAdviceSeekerDeletes(session);
+
+    sessionDeleteService.deleteSession(sessionId);
+
+    org.mockito.Mockito.verifyNoInteractions(invitationEnd);
+    org.mockito.Mockito.verifyNoInteractions(matrixSessionSystemMessageService);
+  }
+
+  /** Invite-link askers carry the postcode 00000 but are registered: they get the window too. */
+  @Test
+  void deleteSession_Should_archiveFirst_When_aRegisteredInviteLinkAskerDeletes() {
+    var sessionId = givenAPresentSession(false);
+    var session = sessionService.getSession(sessionId).orElseThrow();
+    session.setRegistrationType(Session.RegistrationType.REGISTERED);
+    session.setConversationType(null);
+    session.setPostcode("00000");
+    givenTheAdviceSeekerDeletes(session);
+
+    sessionDeleteService.deleteSession(sessionId);
+
+    verify(pendingSessionDeletionService).schedule(session);
+    org.mockito.Mockito.verifyNoInteractions(actionsRegistry);
+  }
+
+  /** The error list is real: the action never sees null (it used to fail on null.size()). */
+  @Test
+  void deleteSession_Should_handTheActionARealErrorList() {
+    var sessionId = givenAPresentSession(false);
+    var delete = givenActionRegistryDeletesSession();
+
+    sessionDeleteService.deleteSession(sessionId);
+
+    verify(delete)
+        .executeActions(
+            org.mockito.ArgumentMatchers.argThat(dto -> dto.getDeletionWorkflowErrors() != null));
   }
 
   @Test
-  void deleteSession_Should_leaveThePlaceholder_When_theAskerDeletes() {
+  void deleteSession_Should_deleteAtOnce_When_theAssignedConsultantDeletesALiveChat() {
     var sessionId = givenAPresentSession(false);
     givenActionRegistryDeletesSession();
-    givenTheAdviceSeekerDeletes(sessionService.getSession(sessionId).orElseThrow());
 
     sessionDeleteService.deleteSession(sessionId);
 
+    org.mockito.Mockito.verifyNoInteractions(pendingSessionDeletionService);
+    org.mockito.Mockito.verifyNoInteractions(appointmentCancellation);
+  }
+
+  /**
+   * The purge of a chat the advice seeker deleted leaves the counsellor the same placeholder, and
+   * the advice seeker keeps their account (review on #1936: through the purge's own entry point).
+   */
+  @Test
+  void purgeArchivedChat_Should_leaveThePlaceholder_andKeepTheAccount_When_theRoomIsPurged() {
+    var sessionId = givenAPresentSession(true);
+    var session = sessionService.getSession(sessionId).orElseThrow();
+    session.setMatrixRoomId("!room:oriso");
+    when(matrixSynapseService.purgeRoom("!room:oriso")).thenReturn(true);
+    var delete = givenActionRegistryDeletesSession();
+
+    var errors = sessionDeleteService.purgeArchivedChat(session);
+
+    org.assertj.core.api.Assertions.assertThat(errors).isEmpty();
+    verify(claims, org.mockito.Mockito.never()).claimIdentityDeactivation(any());
+    verify(actionsRegistry, org.mockito.Mockito.never()).buildContainerForType(User.class);
+
+    verify(delete).executeActions(any(SessionDeletionWorkflowDTO.class));
     verify(deletedAskerSessionService)
         .recordDeletionAfterCommit(
             de.caritas.cob.userservice.api.service.session.DeletedAskerSessionService.Placeholder
-                .of(sessionService.getSession(sessionId).orElseThrow())
+                .of(session)
                 .orElseThrow());
   }
 
@@ -230,13 +477,13 @@ class SessionDeleteServiceTest {
   }
 
   @Test
-  void deleteSession_doesNotRecordPlaceholderWithoutConsultant() {
+  void purgeArchivedChat_doesNotRecordPlaceholderWithoutConsultant() {
     var sessionId = givenAPresentSession(false);
     var session = sessionService.getSession(sessionId).orElseThrow();
     session.setConsultant(null);
-    givenTheAdviceSeekerDeletes(session);
+    session.setMatrixRoomId(null);
     givenActionRegistryDeletesSession();
-    sessionDeleteService.deleteSession(sessionId);
+    sessionDeleteService.purgeArchivedChat(session);
     org.mockito.Mockito.verifyNoInteractions(deletedAskerSessionService);
   }
 
@@ -374,6 +621,12 @@ class SessionDeleteServiceTest {
     return sessionId;
   }
 
+  private static void givenARegisteredAdviceSeekersChat(Session session) {
+    session.setRegistrationType(Session.RegistrationType.REGISTERED);
+    session.setConversationType(null);
+    session.setDeletionDueAt(null);
+  }
+
   private void givenTheAdviceSeekerDeletes(Session session) {
     org.mockito.Mockito.lenient().when(authenticatedUser.isConsultant()).thenReturn(false);
     org.mockito.Mockito.lenient()
@@ -388,6 +641,15 @@ class SessionDeleteServiceTest {
         .thenReturn(actionContainer);
     when(actionsRegistry.buildContainerForType(SessionDeletionWorkflowDTO.class))
         .thenReturn(actionContainer);
+    org.mockito.Mockito.lenient()
+        .doAnswer(
+            call -> {
+              SessionDeletionWorkflowDTO dto = call.getArgument(0);
+              dto.setSessionDeleted(true);
+              return null;
+            })
+        .when(actionContainer)
+        .executeActions(any(SessionDeletionWorkflowDTO.class));
 
     return actionContainer;
   }
@@ -400,5 +662,79 @@ class SessionDeleteServiceTest {
     when(actionsRegistry.buildContainerForType(User.class)).thenReturn(actionContainer);
 
     return actionContainer;
+  }
+
+  @Mock de.caritas.cob.userservice.api.port.out.DraftMessageRepository draftMessageRepository;
+
+  /** ADR-049: what counsellors had typed for the chat goes with it. */
+  @Test
+  void purgeArchivedChat_Should_deleteTheDraftsOfTheChat() {
+    var sessionId = givenAPresentSession(false);
+    var session = sessionService.getSession(sessionId).orElseThrow();
+    session.setMatrixRoomId("!room:oriso");
+    when(matrixSynapseService.purgeRoom("!room:oriso")).thenReturn(true);
+    givenActionRegistryDeletesSession();
+
+    sessionDeleteService.purgeArchivedChat(session);
+
+    verify(draftMessageRepository).deleteLegacyDraftsOfSession(session.getId(), "!room:oriso");
+  }
+
+  /** A kept row is neither gone for the counsellor nor without its drafts. */
+  @Test
+  void purgeArchivedChat_Should_leaveDraftsAndNoPlaceholder_When_theRowWasKept() {
+    var sessionId = givenAPresentSession(false);
+    var session = sessionService.getSession(sessionId).orElseThrow();
+    session.setMatrixRoomId("!room:oriso");
+    when(matrixSynapseService.purgeRoom("!room:oriso")).thenReturn(true);
+    var delete = givenActionRegistryDeletesSession();
+    org.mockito.Mockito.doNothing().when(delete).executeActions(any());
+
+    var errors = sessionDeleteService.purgeArchivedChat(session);
+
+    // The purge run reads an empty list as "deleted".
+    org.assertj.core.api.Assertions.assertThat(errors).hasSize(1);
+    org.mockito.Mockito.verifyNoInteractions(draftMessageRepository, deletedAskerSessionService);
+  }
+
+  /** Review of #2025: a side room Matrix never purges must not keep the chat for good. */
+  @Test
+  void deleteSession_Should_leaveTheSideRoomsToTheCleanup_beforeTheActionLooksForThem() {
+    var sessionId = givenAPresentSession(false);
+    var delete = givenActionRegistryDeletesSession();
+
+    sessionDeleteService.deleteSession(sessionId);
+
+    var order = org.mockito.Mockito.inOrder(supervisionRoomPurge, caseSideRooms, delete);
+    // #1117: the client room outlives this deletion; without the rows nobody could take them out.
+    order.verify(supervisionRoomPurge).releaseSupervisors(any(Session.class), any());
+    order.verify(caseSideRooms).deleteWith(any(Session.class));
+    order.verify(delete).executeActions(any(SessionDeletionWorkflowDTO.class));
+  }
+
+  @Test
+  void deleteSession_Should_failAndKeepTheRows_When_aSupervisorCannotLeaveTheChat() {
+    var sessionId = givenAPresentSession(true);
+    when(supervisionRoomPurge.releaseSupervisors(any(Session.class), any())).thenReturn(false);
+
+    org.junit.jupiter.api.Assertions.assertThrows(
+        de.caritas.cob.userservice.api.exception.httpresponses.ServiceUnavailableException.class,
+        () -> sessionDeleteService.deleteSession(sessionId));
+
+    org.mockito.Mockito.verifyNoInteractions(
+        caseSideRooms, actionsRegistry, matrixSessionSystemMessageService);
+  }
+
+  /** The minute run comes back by itself, so it keeps the chat until its side rooms are gone. */
+  @Test
+  void purgeArchivedChat_Should_notLeaveTheSideRoomsToTheCleanup() {
+    var sessionId = givenAPresentSession(false);
+    var session = sessionService.getSession(sessionId).orElseThrow();
+    session.setMatrixRoomId(null);
+    givenActionRegistryDeletesSession();
+
+    sessionDeleteService.purgeArchivedChat(session);
+
+    org.mockito.Mockito.verifyNoInteractions(caseSideRooms);
   }
 }

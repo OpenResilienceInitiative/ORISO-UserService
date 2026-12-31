@@ -9,6 +9,7 @@ import de.caritas.cob.userservice.api.adapters.web.dto.AgencyDTO;
 import de.caritas.cob.userservice.api.model.JourneyRecord;
 import de.caritas.cob.userservice.api.port.out.JourneyRecordRepository;
 import de.caritas.cob.userservice.api.service.agency.AgencyService;
+import de.caritas.cob.userservice.api.service.legal.CentreLegalTextsPolicy;
 import de.caritas.cob.userservice.api.tenant.TenantContext;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -53,7 +54,7 @@ public class PublicJourneyService {
 
   /** The journey whose registration runs for this topic, as the given centre's Träger sees it. */
   public Optional<PublicJourney> forRegistration(long topicId, Long agencyId) {
-    var owners = owners(agencyId);
+    var owners = owners(agencyId, topicId);
     return platformJourneys().stream()
         .filter(entry -> REGISTRATION_TYPE.equals(entry.row().getConversationType()))
         .filter(entry -> JourneyView.registersTopic(entry.body(), topicId))
@@ -66,7 +67,7 @@ public class PublicJourneyService {
     if (slug == null || !JourneyRules.isSlug(slug)) {
       return Optional.empty();
     }
-    var owners = owners(agencyId);
+    var owners = owners(agencyId, null);
     for (var entry : platformJourneys()) {
       var link = JourneyView.linkWithSlug(entry.body(), slug);
       if (link.isPresent()) {
@@ -95,7 +96,7 @@ public class PublicJourneyService {
   }
 
   /** Whose layers apply: the centre's Träger, else the Träger of the domain; then the centre. */
-  private Owners owners(Long agencyId) {
+  private Owners owners(Long agencyId, Long topicId) {
     if (agencyId == null) {
       var tenantId = TenantContext.getCurrentTenant();
       return new Owners(tenantId != null && tenantId > 0 ? tenantId : null, null);
@@ -117,6 +118,8 @@ public class PublicJourneyService {
     if (tenantId != null && tenantId > 0 && !tenantId.equals(agency.getTenantId())) {
       throw new NoSuchElementException("agency " + agencyId + " not in tenant");
     }
+    // Nor does one without its own published legal texts, and that is said (ORISO-Frontend#3068).
+    CentreLegalTextsPolicy.requireReleased(agency, topicId);
     return new Owners(agency.getTenantId(), agencyId);
   }
 
