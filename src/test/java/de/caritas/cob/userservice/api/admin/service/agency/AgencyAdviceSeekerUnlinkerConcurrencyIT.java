@@ -151,14 +151,14 @@ class AgencyAdviceSeekerUnlinkerConcurrencyIT {
         .containsExactly(AGENCY);
   }
 
-  /** ORISO-Frontend#3066: the centre goes before its Träger, so it has to know the group too. */
+  /** ORISO-Frontend#3066: also a group at another centre of the same Träger. */
   @Test
-  void unlink_Should_keepTheAccount_When_thePersonIsInAGroupOfAnotherTenant() {
+  void unlink_Should_keepTheAccount_When_thePersonIsInAGroupOfAnotherCentre() {
     var userId = adviceSeeker();
     var here = session(userId, AGENCY);
     var owner = UUID.randomUUID().toString();
     try {
-      consultantRepository.save(counsellorOf(owner, TENANT + 1));
+      consultantRepository.save(counsellorOf(owner, TENANT));
       jdbc.update(
           "INSERT INTO chat (id, topic, initial_start_date, start_date, duration, is_repetitive,"
               + " repeat_count, current_occurrence_index, timezone, modality, is_active,"
@@ -174,6 +174,11 @@ class AgencyAdviceSeekerUnlinkerConcurrencyIT {
           NOW,
           NOW);
       jdbc.update(
+          "INSERT INTO chat_agency (id, chat_id, agency_id) VALUES (?, ?, ?)",
+          AGENCY,
+          AGENCY,
+          OTHER_AGENCY);
+      jdbc.update(
           "INSERT INTO user_chat (id, user_id, chat_id) VALUES (?, ?, ?)", AGENCY, userId, AGENCY);
 
       assertThat(unlinker(new CountDownLatch(0)).unlink(userId, AGENCY, OWNER, NOW))
@@ -181,6 +186,7 @@ class AgencyAdviceSeekerUnlinkerConcurrencyIT {
       assertThat(sessionRepository.findById(here).orElseThrow().getDeleteDate()).isEqualTo(NOW);
     } finally {
       jdbc.update("DELETE FROM user_chat WHERE id = ?", AGENCY);
+      jdbc.update("DELETE FROM chat_agency WHERE id = ?", AGENCY);
       jdbc.update("DELETE FROM chat WHERE id = ?", AGENCY);
       consultantRepository.deleteById(owner);
     }

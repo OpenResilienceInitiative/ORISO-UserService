@@ -1,21 +1,22 @@
 package de.caritas.cob.userservice.api.admin.service.tenant;
 
+import de.caritas.cob.userservice.api.admin.service.agency.CentreTenants;
 import de.caritas.cob.userservice.api.model.User;
 import de.caritas.cob.userservice.api.model.UserAgency;
+import de.caritas.cob.userservice.api.port.out.GroupChatCentre;
 import de.caritas.cob.userservice.api.port.out.IdentityTenantUpdater;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
 import de.caritas.cob.userservice.api.port.out.UserAgencyRepository;
 import de.caritas.cob.userservice.api.port.out.UserRepository;
-import de.caritas.cob.userservice.api.service.agency.AgencyService;
 import de.caritas.cob.userservice.api.tenant.TenantContext;
 import java.time.Clock;
 import java.time.LocalDateTime;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.stream.Stream;
 import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -36,12 +37,10 @@ import org.springframework.transaction.support.TransactionTemplate;
 @RequiredArgsConstructor
 public class AdviceSeekerTenantMove {
 
-  private static final Long NO_TENANT = -1L;
-
   private final @NonNull UserRepository userRepository;
   private final @NonNull SessionRepository sessionRepository;
   private final @NonNull UserAgencyRepository userAgencyRepository;
-  private final @NonNull AgencyService agencyService;
+  private final @NonNull CentreTenants centreTenants;
   private final @NonNull IdentityTenantUpdater identityTenantUpdater;
   private final @NonNull PlatformTransactionManager transactionManager;
   private final @NonNull Clock clock;
@@ -77,7 +76,15 @@ public class AdviceSeekerTenantMove {
 
   private boolean move(String userId, long leaving) {
     // Asked before the row is locked: it is a call to another service.
-    var tenantByCentre = tenantsOfCentresOf(userId);
+    var tenantByCentre =
+        centreTenants.of(
+            Stream.concat(
+                    centresOf(userId).stream(),
+                    userRepository.findCentresOfGroupChatsOf(userId).stream()
+                        .map(GroupChatCentre::agencyId)
+                        .filter(Objects::nonNull))
+                .distinct()
+                .toList());
     var identitySwitched = new AtomicBoolean();
     try {
       return Boolean.TRUE.equals(
@@ -98,7 +105,7 @@ public class AdviceSeekerTenantMove {
                             .stream()
                             .findFirst()
                             .or(() -> tenantOfAMembershipElsewhere(userId, leaving, tenantByCentre))
-                            .or(() -> tenantOfAGroupElsewhere(userId, leaving));
+                            .or(() -> tenantOfAGroupElsewhere(userId, leaving, tenantByCentre));
                     if (target.isEmpty()) {
                       return false;
                     }
@@ -130,19 +137,6 @@ public class AdviceSeekerTenantMove {
         marked);
   }
 
-  /** The Träger of every centre the person belongs to; -1 for a centre that no longer exists. */
-  private Map<Long, Long> tenantsOfCentresOf(String userId) {
-    var agencyIds = centresOf(userId);
-    var tenantByCentre = new HashMap<Long, Long>();
-    agencyIds.forEach(id -> tenantByCentre.put(id, NO_TENANT));
-    if (!agencyIds.isEmpty()) {
-      agencyService.getAgenciesWithoutCaching(agencyIds).stream()
-          .filter(agency -> agency.getTenantId() != null)
-          .forEach(agency -> tenantByCentre.put(agency.getId(), agency.getTenantId()));
-    }
-    return tenantByCentre;
-  }
-
   /**
    * Someone can belong to a centre without a conversation there, e.g. for its group chats. The
    * memberships are read again under the row lock: a centre deleted meanwhile has taken its own.
@@ -150,23 +144,38 @@ public class AdviceSeekerTenantMove {
   private Optional<Long> tenantOfAMembershipElsewhere(
       String userId, long leaving, Map<Long, Long> tenantByCentre) {
     var agencyIds = centresOf(userId);
-    if (!tenantByCentre.keySet().containsAll(agencyIds)) {
-      throw new IllegalStateException(
-          "Advice seeker joined a centre during the move; deleting the Träger again decides");
-    }
     return agencyIds.stream()
-        .map(tenantByCentre::get)
+        .map(id -> tenantOf(id, tenantByCentre))
         .filter(tenant -> tenant > 0 && tenant != leaving)
         .min(Long::compare);
   }
 
   /**
    * Joining a self-help group by its invite link leaves only the participation: no conversation and
-   * no membership in a centre.
+   * no membership in a centre. The group belongs to the Träger of its centre, not of its owner: a
+   * counsellor may have changed the Träger since, or handed the group over. Only one without a
+   * centre belongs to its owner's.
    */
-  private Optional<Long> tenantOfAGroupElsewhere(String userId, long leaving) {
-    return userRepository.findTenantsOfGroupChatsElsewhere(userId, leaving, Limit.of(1)).stream()
+  private Optional<Long> tenantOfAGroupElsewhere(
+      String userId, long leaving, Map<Long, Long> tenantByCentre) {
+    return userRepository.findCentresOfGroupChatsOf(userId).stream()
+        .map(
+            group ->
+                group.agencyId() == null
+                    ? group.ownerTenantId()
+                    : tenantOf(group.agencyId(), tenantByCentre))
+        .filter(tenant -> tenant > 0 && tenant != leaving)
         .findFirst();
+  }
+
+  private static Long tenantOf(Long centre, Map<Long, Long> tenantByCentre) {
+    var tenant = tenantByCentre.get(centre);
+    if (tenant == null) {
+      throw new IllegalStateException(
+          "Advice seeker joined a centre or group during the move; deleting the Träger again"
+              + " decides");
+    }
+    return tenant;
   }
 
   private List<Long> centresOf(String userId) {

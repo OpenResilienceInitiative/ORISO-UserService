@@ -40,13 +40,15 @@ import org.springframework.stereotype.Service;
  *   <li>Invitations and invite links are revoked, so nobody new joins.
  *   <li>Enquiries nobody has taken yet are closed.
  *   <li>Advice seekers whose only Beratungsstelle this is are marked for deletion. Those who also
- *       belong to another keep their account: their sessions here are marked and purged with their
- *       Matrix room at night, and their membership here is removed.
+ *       belong to another, or take part in its group chat, keep their account: their sessions here
+ *       are marked and purged with their Matrix room at night, and their membership here is
+ *       removed.
  *   <li>Counsellors whose only Beratungsstelle this is are marked for deletion; the others only
  *       lose this one.
  *   <li>Agency admins lose their assignment to it; their account stays.
  *   <li>Its group chats are deleted with their Matrix rooms: scheduled and running ones, and whole
- *       recurring series, without creating a next occurrence.
+ *       recurring series, without creating a next occurrence. One that also has another
+ *       Beratungsstelle of the Träger stays there; one shared with another Träger is reported.
  * </ul>
  *
  * <p>Enquiries and advice seekers go before the counsellors: UserService refuses to take the last
