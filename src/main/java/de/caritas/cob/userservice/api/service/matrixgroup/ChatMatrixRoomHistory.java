@@ -110,6 +110,21 @@ public class ChatMatrixRoomHistory {
     return Optional.of(room);
   }
 
+  /**
+   * The room recorded for the next date without the checks of {@link #preparedNextRoom}, which
+   * refuses an inconsistent history for good. For a caller that keeps the room and secures its
+   * owner's level: it must neither leave the room out nor wait for a repair that nobody makes. A
+   * read that fails still throws.
+   */
+  @Transactional(readOnly = true)
+  public List<String> recordedNextRooms(Chat chat) {
+    return rooms.findBySeries_IdOrderByOccurrenceIndexAsc(chat.getId()).stream()
+        .filter(room -> room.getOccurrenceIndex() > chat.getCurrentOccurrenceIndex())
+        .map(ChatMatrixRoom::getRoomId)
+        .filter(GroupMatrixPolicySettings::validRoom)
+        .toList();
+  }
+
   /** Unknown or legacy reservations are not evidence that members were carried over. */
   @Transactional(readOnly = true)
   public boolean membersWereCarried(Chat chat, String roomId) {

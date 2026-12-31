@@ -295,6 +295,13 @@ public class SecurityConfig {
                     "/users/password-reset/confirm",
                     "/service/users/password-reset/confirm")
                 .permitAll()
+                // ORISO-Frontend#3064: a deleted account cannot log in; user name and password are
+                // the credential and AccountRestoreService checks them.
+                .requestMatchers(
+                    HttpMethod.POST,
+                    "/users/account/deletion/restore",
+                    "/service/users/account/deletion/restore")
+                .permitAll()
                 .requestMatchers(
                     HttpMethod.POST,
                     "/users/account-invites/*/accept",

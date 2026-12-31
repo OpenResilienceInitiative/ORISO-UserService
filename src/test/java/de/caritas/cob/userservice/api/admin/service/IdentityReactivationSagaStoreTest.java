@@ -30,6 +30,8 @@ import org.mockito.junit.jupiter.MockitoExtension;
 @ExtendWith(MockitoExtension.class)
 class IdentityReactivationSagaStoreTest {
 
+  private static final LocalDateTime NOW = LocalDateTime.of(2026, 12, 31, 7, 41);
+
   @InjectMocks private IdentityReactivationSagaStore sagaStore;
   @Mock private UserRepository userRepository;
   @Mock private UsernameTranscoder usernameTranscoder;
@@ -39,6 +41,9 @@ class IdentityReactivationSagaStoreTest {
 
   @BeforeEach
   void encodeUsername() {
+    lenient()
+        .when(usernameTranscoder.encodeUsername("Marge.Simpson@dreambau.de"))
+        .thenReturn("Marge.Simpson_at_dreambau.de");
     lenient()
         .when(usernameTranscoder.encodeUsername("marge.simpson@dreambau.de"))
         .thenReturn("marge.simpson_at_dreambau.de");
@@ -150,6 +155,175 @@ class IdentityReactivationSagaStoreTest {
     assertThat(user.getDeletionLifecycleState())
         .isEqualTo(DeletionLifecycleState.REACTIVATION_IN_PROGRESS);
     verify(userRepository, never()).save(any());
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(booleans = {true, false})
+  void findsTheExactEncodedMixedCaseName(boolean selfRestore) {
+    var codec = new UsernameTranscoder();
+    var store =
+        new IdentityReactivationSagaStore(
+            userRepository,
+            codec,
+            identityReactivator,
+            deletionLifecycleService,
+            deletionNoticeService);
+    var user = selfDeletedUser();
+    user.setUsername(codec.encodeUsername("Marge.Simpson"));
+    when(userRepository.findAllByUsernameInOrderByCreateDateAsc(any()))
+        .thenAnswer(
+            call ->
+                call.<java.util.Collection<String>>getArgument(0).contains(user.getUsername())
+                    ? List.of(user)
+                    : List.of());
+    if (selfRestore) {
+      when(userRepository.findByUserIdForUpdate("user-1")).thenReturn(Optional.of(user));
+      assertThat(store.beginSelfRestore(" Marge.Simpson ", NOW, candidate -> true)).isPresent();
+    } else {
+      assertThat(store.begin(" Marge.Simpson ", user.getEmail(), 40L).userId()).isEqualTo("user-1");
+    }
+  }
+
+  @Test
+  void beginSelfRestoreClaimsAnAccountItsOwnerDeletedWithinTheReadingPeriod() {
+    User user = selfDeletedUser();
+    when(userRepository.findAllByUsernameInOrderByCreateDateAsc(any())).thenReturn(List.of(user));
+    when(userRepository.findByUserIdForUpdate("user-1")).thenReturn(Optional.of(user));
+
+    var operation =
+        sagaStore.beginSelfRestore("Marge.Simpson@dreambau.de ", NOW, candidate -> true);
+
+    assertThat(operation).isPresent();
+    assertThat(operation.get().userId()).isEqualTo("user-1");
+    assertThat(operation.get().username()).isEqualTo("marge.simpson@dreambau.de");
+    assertThat(user.getDeletionLifecycleState())
+        .isEqualTo(DeletionLifecycleState.REACTIVATION_IN_PROGRESS);
+    assertThat(user.getReactivationOperationId()).isEqualTo(operation.get().operationId());
+    assertThat(user.getReactivationOperationStartedAt()).isEqualTo(NOW);
+    verify(userRepository).save(user);
+  }
+
+  @Test
+  void beginSelfRestoreLeavesAnAccountAnAdminDeleted() {
+    User user = selfDeletedUser();
+    user.setDeletionPausedBy(null);
+
+    assertNotClaimed(user);
+  }
+
+  @Test
+  void beginSelfRestoreLeavesAnAccountWhoseReadingPeriodHasEnded() {
+    User user = selfDeletedUser();
+    user.setDeletionReadOnlyUntil(NOW);
+
+    assertNotClaimed(user);
+  }
+
+  @Test
+  void beginSelfRestoreLeavesAnAccountThatIsNotDeleted() {
+    User user = selfDeletedUser();
+    user.setDeleteDate(null);
+    user.setDeletionLifecycleState(DeletionLifecycleState.ACTIVE);
+
+    assertNotClaimed(user);
+  }
+
+  @Test
+  void beginSelfRestoreLeavesAnAccountWhoseHardDeleteHasStarted() {
+    User user = selfDeletedUser();
+    user.setDeletionLifecycleState(DeletionLifecycleState.HARD_DELETE_IN_PROGRESS);
+
+    assertNotClaimed(user);
+  }
+
+  @Test
+  void beginSelfRestoreLeavesAnAccountThatIsAlreadyClaimed() {
+    User user = selfDeletedUser();
+    user.setReactivationOperationId("operation-1");
+
+    assertNotClaimed(user);
+  }
+
+  @Test
+  void beginSelfRestoreLeavesAnAccountTheCallerRulesOut() {
+    User user = selfDeletedUser();
+    when(userRepository.findAllByUsernameInOrderByCreateDateAsc(any())).thenReturn(List.of(user));
+
+    assertThat(sagaStore.beginSelfRestore("marge.simpson@dreambau.de", NOW, candidate -> false))
+        .isEmpty();
+
+    verify(userRepository, never()).save(any());
+  }
+
+  @Test
+  void beginSelfRestoreClaimsNothingWhenTwoAccountsFit() {
+    User first = selfDeletedUser();
+    User second = selfDeletedUser();
+    second.setUserId("user-2");
+    second.setDeletionPausedBy("user-2");
+    when(userRepository.findAllByUsernameInOrderByCreateDateAsc(any()))
+        .thenReturn(List.of(first, second));
+
+    assertThat(sagaStore.beginSelfRestore("marge.simpson@dreambau.de", NOW, candidate -> true))
+        .isEmpty();
+
+    verify(userRepository, never()).save(any());
+  }
+
+  @Test
+  void beginSelfRestoreClaimsNothingWhenTheAccountChangedBeforeTheLock() {
+    User listed = selfDeletedUser();
+    User locked = selfDeletedUser();
+    locked.setReactivationOperationId("operation-of-another-request");
+    when(userRepository.findAllByUsernameInOrderByCreateDateAsc(any())).thenReturn(List.of(listed));
+    when(userRepository.findByUserIdForUpdate("user-1")).thenReturn(Optional.of(locked));
+
+    assertThat(sagaStore.beginSelfRestore("marge.simpson@dreambau.de", NOW, candidate -> true))
+        .isEmpty();
+
+    verify(userRepository, never()).save(any());
+  }
+
+  @Test
+  void commitSelfRestoreEndsTheDeletionWithoutTouchingTheIdentity() {
+    User user = claimedUser("operation-1");
+    when(userRepository.findByUserIdForUpdate("user-1")).thenReturn(Optional.of(user));
+
+    sagaStore.commitSelfRestore(operation("operation-1"));
+
+    verify(deletionLifecycleService).cancelUserDeletion(user);
+    assertThat(user.getReactivationOperationId()).isNull();
+    verify(userRepository).save(user);
+    verify(deletionNoticeService).accountDeletionCancelled(user);
+    verifyNoInteractions(identityReactivator);
+  }
+
+  @Test
+  void commitSelfRestoreRefusesAClaimThatIsNoLongerCurrent() {
+    User user = claimedUser("operation-2");
+    when(userRepository.findByUserIdForUpdate("user-1")).thenReturn(Optional.of(user));
+
+    assertThrows(
+        ConflictException.class, () -> sagaStore.commitSelfRestore(operation("operation-1")));
+
+    verify(deletionLifecycleService, never()).cancelUserDeletion(any());
+  }
+
+  private void assertNotClaimed(User user) {
+    when(userRepository.findAllByUsernameInOrderByCreateDateAsc(any())).thenReturn(List.of(user));
+
+    assertThat(sagaStore.beginSelfRestore("marge.simpson@dreambau.de", NOW, candidate -> true))
+        .isEmpty();
+
+    verify(userRepository, never()).save(any());
+  }
+
+  private User selfDeletedUser() {
+    User user = deletedUser();
+    user.setDeleteDate(NOW.minusHours(1));
+    user.setDeletionReadOnlyUntil(NOW.plusHours(47));
+    user.setDeletionPausedBy("user-1");
+    return user;
   }
 
   private User deletedUser() {

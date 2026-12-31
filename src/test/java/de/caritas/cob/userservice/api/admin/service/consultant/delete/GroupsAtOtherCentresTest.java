@@ -542,6 +542,25 @@ class GroupsAtOtherCentresTest {
     assertThat(errors).hasSize(1);
   }
 
+  /** Active when the candidates were chosen, paused by an admin before the row was locked. */
+  @Test
+  void aCounsellorPausedBeforeTheLockDoesNotGetTheGroup_theNextOneDoes() {
+    var second = consultant("second", 2L);
+    member(colleague, ParticipantRole.CO_MODERATOR);
+    member(second, ParticipantRole.PARTICIPANT);
+    var paused = consultant("colleague", 2L);
+    paused.setManagedPaused(true);
+    when(rows.lockActiveConsultant("colleague")).thenReturn(paused);
+    when(rows.lockActiveConsultant("second")).thenReturn(second);
+    when(takeover.takeOver(CHAT, leaving, "second")).thenReturn(chat);
+
+    assertThat(handOver()).isEmpty();
+
+    verify(rows).lockActiveConsultant("colleague");
+    verify(takeover, never()).takeOver(CHAT, leaving, "colleague");
+    verify(takeover).takeOver(CHAT, leaving, "second");
+  }
+
   @Test
   void aPrivateChatGoesOnlyToOneOfItsMembers() {
     chat.setConversationType(ConversationType.INTERNAL_GROUP);
