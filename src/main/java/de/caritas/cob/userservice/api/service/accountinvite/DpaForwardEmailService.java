@@ -50,6 +50,7 @@ public class DpaForwardEmailService {
       dpaSigningEmailDispatchService.sendForReservedTenant(
           command.tenantId(),
           command.recipientEmail().trim(),
+          command.recipientName(),
           tenantName,
           signLink,
           command.expiresAt());
@@ -180,24 +181,31 @@ public class DpaForwardEmailService {
   }
 
   /**
+   * @param recipientName how the mail addresses the signer; {@code null} greets neutrally
    * @param reservedTenant {@code true} for the pre-account onboarding forward: the tenant ID is
    *     only reserved, so the mail goes through the platform mail server (ORISO-Admin#1724)
    */
   public record DpaForwardEmailCommand(
       Long tenantId,
       String recipientEmail,
+      String recipientName,
       String signLink,
       LocalDateTime expiresAt,
       boolean reservedTenant) {
 
     public DpaForwardEmailCommand(
         Long tenantId, String recipientEmail, String signLink, LocalDateTime expiresAt) {
-      this(tenantId, recipientEmail, signLink, expiresAt, false);
+      this(tenantId, recipientEmail, null, signLink, expiresAt, false);
     }
 
     public static DpaForwardEmailCommand forReservedTenant(
-        Long tenantId, String recipientEmail, String signLink, LocalDateTime expiresAt) {
-      return new DpaForwardEmailCommand(tenantId, recipientEmail, signLink, expiresAt, true);
+        Long tenantId,
+        String recipientEmail,
+        String recipientName,
+        String signLink,
+        LocalDateTime expiresAt) {
+      return new DpaForwardEmailCommand(
+          tenantId, recipientEmail, recipientName, signLink, expiresAt, true);
     }
   }
 }

@@ -17,6 +17,7 @@ import de.caritas.cob.userservice.api.port.out.ChatRepository;
 import de.caritas.cob.userservice.api.port.out.ConsultantRepository;
 import de.caritas.cob.userservice.api.port.out.GroupChatJoinRequestRepository;
 import de.caritas.cob.userservice.api.port.out.GroupChatParticipantRepository;
+import de.caritas.cob.userservice.api.service.archive.CircleDeletionGuard;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -67,6 +68,7 @@ public class GroupChatJoinRequestService {
         chatRepository
             .findByIdForUpdate(seriesId)
             .filter(chat -> GroupChatInviteTokens.matches(chat.getInviteToken(), inviteToken))
+            .filter(chat -> !chat.isDeletionPending())
             .orElseThrow(() -> new ForbiddenException("The invite link is not valid"));
     requireSelfHelp(series);
     var consultant = requireConsultant(consultantId);
@@ -169,6 +171,7 @@ public class GroupChatJoinRequestService {
         .filter(request -> request.getAdmissionRequestedAt() == null)
         .filter(request -> seriesById.containsKey(request.getSeriesId()))
         .filter(request -> isSelfHelp(seriesById.get(request.getSeriesId())))
+        .filter(request -> !seriesById.get(request.getSeriesId()).isDeletionPending())
         .map(
             request ->
                 new PendingForModerator(
@@ -292,6 +295,7 @@ public class GroupChatJoinRequestService {
             .findById(seriesId)
             .orElseThrow(() -> new NotFoundException("Chat Series not found"));
     requireSelfHelp(series);
+    CircleDeletionGuard.requireNotDeleted(series);
     return series;
   }
 

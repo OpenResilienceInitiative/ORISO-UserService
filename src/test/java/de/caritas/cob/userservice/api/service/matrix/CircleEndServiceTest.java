@@ -19,7 +19,7 @@ class CircleEndServiceTest {
   @Test
   void refusesAnExpiredOrReplacedWindowAndEndsOnlyTheSelectedCall() {
     var guests = mock(MatrixCallGuestService.class);
-    var service = new CircleEndService(null, null, null, null, null, guests, null);
+    var service = new CircleEndService(null, null, null, null, null, guests, null, null);
     var now = System.currentTimeMillis();
     var binding =
         MatrixCallBinding.builder()
@@ -61,7 +61,7 @@ class CircleEndServiceTest {
             mock(PlatformTransactionManager.class));
     var lifecycle = mock(MatrixCallLifecycleService.class);
     var service =
-        new CircleEndService(states, bindings, consultants, chats, stops, guests, lifecycle);
+        new CircleEndService(states, bindings, consultants, chats, stops, guests, lifecycle, null);
     long now = System.currentTimeMillis(), deadline = now + 50000;
     Runnable end = () -> service.end(actor, "room", "call", "media", deadline);
     assertThrows(ConflictException.class, end::run);
@@ -111,5 +111,34 @@ class CircleEndServiceTest {
     verify(permissions, times(2)).requireCanModerate(chat, mod);
     verify(guests).evictFromLiveKit("media", "@a");
     verify(commands.getActionMock(StopChatActionCommand.class)).execute(chat);
+  }
+
+  /**
+   * The deletion may have read before it got the circle's lock: a call bound meanwhile ends too.
+   */
+  @Test
+  void endsTheCallsThatRunWhenTheCircleIsLocked() {
+    var guests = mock(MatrixCallGuestService.class);
+    var bindings = mock(MatrixCallBindingRepository.class);
+    var transactions = mock(PlatformTransactionManager.class);
+    var service =
+        new CircleEndService(null, bindings, null, null, null, guests, null, transactions);
+    var running = MatrixCallBinding.builder().id(1L).mediaRoomId("a").sourceRoomId("room").build();
+    var moved = MatrixCallBinding.builder().id(2L).mediaRoomId("b").sourceRoomId("other").build();
+    when(bindings.findRunningIds("room")).thenReturn(List.of(1L, 2L));
+    when(bindings.lockById(1L)).thenReturn(Optional.of(running));
+    when(bindings.lockById(2L)).thenReturn(Optional.of(moved));
+
+    service.endCallsOf("room");
+
+    assertNotNull(running.getEndedAt());
+    assertNull(moved.getEndedAt());
+    verify(transactions)
+        .getTransaction(
+            argThat(
+                definition ->
+                    definition.getPropagationBehavior()
+                        == org.springframework.transaction.TransactionDefinition
+                            .PROPAGATION_REQUIRES_NEW));
   }
 }

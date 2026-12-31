@@ -34,7 +34,40 @@ class ChatOccurrenceCommandServiceTest {
   @Mock private GroupChatLifecycleNotificationService lifecycleNotificationService;
   @Mock private GroupChatNotificationRecipientService notificationRecipientService;
   @Mock private GroupAppointmentMailQueue appointmentMailQueue;
+  @Mock private GroupChatMatrixCleanupService matrixCleanup;
   @InjectMocks private ChatOccurrenceCommandService service;
+
+  @org.junit.jupiter.api.BeforeEach
+  void theLockReturnsTheChatItWasGiven() {
+    org.mockito.Mockito.lenient()
+        .when(matrixCleanup.lockUndeleted(org.mockito.ArgumentMatchers.any()))
+        .thenAnswer(invocation -> invocation.getArgument(0));
+  }
+
+  /** #2019: a circle deleted between the read and the lock takes no occurrence edit. */
+  @Test
+  void aCircleDeletedBeforeTheLockTakesNoOccurrenceEdit() {
+    var start = LocalDateTime.parse("2026-08-03T18:00:00");
+    var series =
+        Chat.builder().id(42L).topic("Peer group").initialStartDate(start).startDate(start).build();
+    when(chatRepository.findById(42L)).thenReturn(Optional.of(series));
+    when(participantRepository.findBySeriesIdAndConsultantId(42L, "owner"))
+        .thenReturn(Optional.of(participant(ParticipantRole.OWNER)));
+    var refused =
+        new de.caritas.cob.userservice.api.exception.httpresponses
+            .CustomValidationHttpStatusException(
+            de.caritas.cob.userservice.api.exception.httpresponses.customheader
+                .HttpStatusExceptionReason.GROUP_CHAT_DELETION_PENDING,
+            org.springframework.http.HttpStatus.CONFLICT);
+    when(matrixCleanup.lockUndeleted(series)).thenThrow(refused);
+
+    org.junit.jupiter.api.Assertions.assertThrows(
+        refused.getClass(), () -> service.skip(42L, "owner", start));
+    org.junit.jupiter.api.Assertions.assertThrows(
+        refused.getClass(), () -> service.override(42L, "owner", start, start, null, null, null));
+
+    org.mockito.Mockito.verifyNoInteractions(appointmentMailQueue, exceptionRepository);
+  }
 
   @Test
   void ownerCanSkipExactlyOneOccurrence() {

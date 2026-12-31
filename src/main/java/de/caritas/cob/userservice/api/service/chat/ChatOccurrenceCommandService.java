@@ -11,6 +11,7 @@ import de.caritas.cob.userservice.api.model.GroupChatParticipant.ParticipantRole
 import de.caritas.cob.userservice.api.port.out.ChatOccurrenceExceptionRepository;
 import de.caritas.cob.userservice.api.port.out.ChatRepository;
 import de.caritas.cob.userservice.api.port.out.GroupChatParticipantRepository;
+import de.caritas.cob.userservice.api.service.archive.CircleDeletionGuard;
 import de.caritas.cob.userservice.api.service.notification.GroupAppointmentMailQueue;
 import de.caritas.cob.userservice.api.service.notification.GroupChatLifecycleNotificationService;
 import de.caritas.cob.userservice.api.service.notification.GroupChatNotificationRecipientService;
@@ -30,14 +31,12 @@ public class ChatOccurrenceCommandService {
   private final GroupChatLifecycleNotificationService lifecycleNotificationService;
   private final GroupChatNotificationRecipientService notificationRecipientService;
   private final GroupAppointmentMailQueue appointmentMailQueue;
+  private final GroupChatMatrixCleanupService matrixCleanup;
 
   @Transactional
   public void skip(Long seriesId, String actingConsultantId, LocalDateTime originalStartUtc) {
     assertCanModerate(seriesId, actingConsultantId);
-    var series =
-        chatRepository
-            .findById(seriesId)
-            .orElseThrow(() -> new NotFoundException("Chat Series not found"));
+    var series = lockUndeleted(seriesId);
     int index = requireOccurrenceIndex(series, originalStartUtc);
     var existingException =
         exceptionRepository.findBySeries_IdAndOriginalOccurrenceStartUtc(
@@ -73,10 +72,7 @@ public class ChatOccurrenceCommandService {
       ChatModality overrideModality) {
     assertCanModerate(seriesId, actingConsultantId);
     validateOverride(overrideStartUtc, overrideDuration, overrideCapacity, overrideModality);
-    var series =
-        chatRepository
-            .findById(seriesId)
-            .orElseThrow(() -> new NotFoundException("Chat Series not found"));
+    var series = lockUndeleted(seriesId);
     int index = requireOccurrenceIndex(series, originalStartUtc);
     var exception =
         exceptionRepository
@@ -100,6 +96,16 @@ public class ChatOccurrenceCommandService {
         index,
         originalStartUtc,
         overrideStartUtc == null ? originalStartUtc : overrideStartUtc);
+  }
+
+  /** Locked before the first write, so that a deletion is either seen here or waits (#2019). */
+  private Chat lockUndeleted(Long seriesId) {
+    var observed =
+        chatRepository
+            .findById(seriesId)
+            .orElseThrow(() -> new NotFoundException("Chat Series not found"));
+    CircleDeletionGuard.requireNotDeleted(observed);
+    return matrixCleanup.lockUndeleted(observed);
   }
 
   private void assertCanModerate(Long seriesId, String actingConsultantId) {

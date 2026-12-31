@@ -31,6 +31,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
+import org.mockito.invocation.InvocationOnMock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.data.auditing.AuditingHandler;
 import org.springframework.http.HttpStatus;
@@ -72,6 +73,12 @@ class CreateNewSessionFacadeTest {
     return dto;
   }
 
+  /** As the real facade: what the caller hands over runs right before the session is stored. */
+  private static Long storedAs(Long sessionId, InvocationOnMock call) {
+    call.<Runnable>getArgument(4).run();
+    return sessionId;
+  }
+
   @Test
   void initializeNewSession_Should_createDirectSession_When_consultantIdIsPresent() {
     var extended = consultingTypeWithoutGroupChat();
@@ -84,7 +91,7 @@ class CreateNewSessionFacadeTest {
     var result = createNewSessionFacade.initializeNewSession(userDto(CONSULTANT_ID), user);
 
     assertThat(result.getSessionId()).isEqualTo(99L);
-    verify(createSessionFacade, never()).createUserSession(any(), any(), any(), anyList());
+    verify(createSessionFacade, never()).createUserSession(any(), any(), any(), anyList(), any());
     verifyNoInteractions(createUserChatRelationFacade);
   }
 
@@ -94,8 +101,12 @@ class CreateNewSessionFacadeTest {
     var extended = consultingTypeWithGroupChat(true);
     when(consultingTypeManager.getConsultingTypeSettings(anyString())).thenReturn(extended);
     when(createSessionFacade.createUserSession(
-            any(UserDTO.class), eq(user), eq(extended), anyList()))
-        .thenReturn(77L);
+            any(UserDTO.class), eq(user), eq(extended), anyList(), any()))
+        .thenAnswer(
+            call -> {
+              call.<Runnable>getArgument(4).run();
+              return 77L;
+            });
 
     var result = createNewSessionFacade.initializeNewSession(userDto(null), user);
 
@@ -104,7 +115,7 @@ class CreateNewSessionFacadeTest {
     verify(createUserChatRelationFacade)
         .initializeUserChatAgencyRelation(any(UserDTO.class), eq(user));
     verify(createSessionFacade)
-        .createUserSession(any(UserDTO.class), eq(user), eq(extended), anyList());
+        .createUserSession(any(UserDTO.class), eq(user), eq(extended), anyList(), any());
     verify(createSessionFacade, never()).createDirectUserSession(anyString(), any(), any(), any());
   }
 
@@ -113,8 +124,8 @@ class CreateNewSessionFacadeTest {
     var extended = consultingTypeWithoutGroupChat();
     when(consultingTypeManager.getConsultingTypeSettings(anyString())).thenReturn(extended);
     when(createSessionFacade.createUserSession(
-            any(UserDTO.class), eq(user), eq(extended), anyList()))
-        .thenReturn(42L);
+            any(UserDTO.class), eq(user), eq(extended), anyList(), any()))
+        .thenAnswer(call -> storedAs(42L, call));
 
     var result = createNewSessionFacade.initializeNewSession(userDto(null), user);
 
@@ -128,8 +139,8 @@ class CreateNewSessionFacadeTest {
     var extended = consultingTypeWithGroupChat(false);
     when(consultingTypeManager.getConsultingTypeSettings(anyString())).thenReturn(extended);
     when(createSessionFacade.createUserSession(
-            any(UserDTO.class), eq(user), eq(extended), anyList()))
-        .thenReturn(43L);
+            any(UserDTO.class), eq(user), eq(extended), anyList(), any()))
+        .thenAnswer(call -> storedAs(43L, call));
 
     var result = createNewSessionFacade.initializeNewSession(userDto(null), user);
 
@@ -164,7 +175,7 @@ class CreateNewSessionFacadeTest {
   void initializeNewSession_Should_notLookUpConsultingType_When_extendedDtoOverloadIsUsed() {
     var extended = consultingTypeWithoutGroupChat();
     when(createSessionFacade.createUserSession(
-            any(UserDTO.class), eq(user), eq(extended), anyList()))
+            any(UserDTO.class), eq(user), eq(extended), anyList(), any()))
         .thenReturn(51L);
 
     var result = createNewSessionFacade.initializeNewSession(userDto(null), user, extended);
@@ -180,7 +191,7 @@ class CreateNewSessionFacadeTest {
     when(consultingTypeManager.getConsultingTypeSettings(anyString())).thenReturn(extended);
     var constraintCaptor = ArgumentCaptor.forClass(List.class);
     when(createSessionFacade.createUserSession(
-            any(UserDTO.class), eq(user), eq(extended), constraintCaptor.capture()))
+            any(UserDTO.class), eq(user), eq(extended), constraintCaptor.capture(), any()))
         .thenReturn(1L);
 
     createNewSessionFacade.initializeNewSession(userDto(null), user);
@@ -195,7 +206,7 @@ class CreateNewSessionFacadeTest {
     when(consultingTypeManager.getConsultingTypeSettings(anyString())).thenReturn(extended);
     var constraintCaptor = ArgumentCaptor.forClass(List.class);
     when(createSessionFacade.createUserSession(
-            any(UserDTO.class), eq(user), eq(extended), constraintCaptor.capture()))
+            any(UserDTO.class), eq(user), eq(extended), constraintCaptor.capture(), any()))
         .thenReturn(2L);
     List<NewSessionValidationConstraint> noConstraints = Lists.newArrayList();
 
@@ -211,7 +222,7 @@ class CreateNewSessionFacadeTest {
     when(consultingTypeManager.getConsultingTypeSettings(anyString())).thenReturn(extended);
     var userDtoCaptor = ArgumentCaptor.forClass(UserDTO.class);
     when(createSessionFacade.createUserSession(
-            userDtoCaptor.capture(), eq(user), eq(extended), anyList()))
+            userDtoCaptor.capture(), eq(user), eq(extended), anyList(), any()))
         .thenReturn(5L);
 
     var registration = new NewRegistrationDto();
@@ -252,8 +263,12 @@ class CreateNewSessionFacadeTest {
     var extended = consultingTypeWithGroupChat(true);
     when(consultingTypeManager.getConsultingTypeSettings("1")).thenReturn(extended);
     when(createSessionFacade.createUserSession(
-            any(UserDTO.class), eq(askerEntity), eq(extended), eq(List.of())))
-        .thenReturn(501L);
+            any(UserDTO.class), eq(askerEntity), eq(extended), eq(List.of()), any()))
+        .thenAnswer(
+            call -> {
+              call.<Runnable>getArgument(4).run();
+              return 501L;
+            });
     var furtherCounselling = new NewRegistrationDto();
     furtherCounselling.setPostcode("13353");
     furtherCounselling.setAgencyId(AGENCY_ID);

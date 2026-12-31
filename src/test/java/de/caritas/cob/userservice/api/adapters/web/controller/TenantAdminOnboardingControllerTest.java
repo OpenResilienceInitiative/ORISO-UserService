@@ -617,12 +617,13 @@ class TenantAdminOnboardingControllerTest {
 
   @Test
   void forwardDpa_passesTheRecipientAndReturnsTheSignLink() {
-    when(onboardingService.forwardDpa("raw-token", "legal@example.org"))
+    when(onboardingService.forwardDpa("raw-token", "legal@example.org", "Erika Muster"))
         .thenReturn(
             new TenantAdminOnboardingService.DpaForwardResult(
                 "https://app.example.org/dpa-sign/RAWSIGNTOKEN", "2026-08-29T14:31:07", true));
     var request = new TenantAdminOnboardingController.DpaForwardRequestDTO();
     request.recipientEmail = "legal@example.org";
+    request.recipientName = "Erika Muster";
 
     var response = controller.forwardDpa("raw-token", request);
 
@@ -636,7 +637,7 @@ class TenantAdminOnboardingControllerTest {
   /** Option A: an undelivered mail still answers 200 with the link, flagged as not sent. */
   @Test
   void forwardDpa_returnsTheLinkFlaggedUnsent_When_theMailCouldNotBeDelivered() {
-    when(onboardingService.forwardDpa("raw-token", "legal@example.org"))
+    when(onboardingService.forwardDpa("raw-token", "legal@example.org", null))
         .thenReturn(
             new TenantAdminOnboardingService.DpaForwardResult(
                 "https://app.example.org/dpa-sign/RAWSIGNTOKEN", "2026-08-29T14:31:07", false));
@@ -655,7 +656,7 @@ class TenantAdminOnboardingControllerTest {
 
   @Test
   void forwardDpa_toleratesAnAbsentBody() {
-    when(onboardingService.forwardDpa(eq("raw-token"), eq(null)))
+    when(onboardingService.forwardDpa(eq("raw-token"), eq(null), eq(null)))
         .thenReturn(
             new TenantAdminOnboardingService.DpaForwardResult(
                 "https://app.example.org/dpa-sign/RAWSIGNTOKEN", "2026-08-29T14:31:07", false));
@@ -668,7 +669,7 @@ class TenantAdminOnboardingControllerTest {
     assertEquals("https://app.example.org/dpa-sign/RAWSIGNTOKEN", response.getBody().signUrl);
     assertEquals("2026-08-29T14:31:07", response.getBody().expiresAt);
     assertFalse(response.getBody().mailSent);
-    verify(onboardingService).forwardDpa("raw-token", null);
+    verify(onboardingService).forwardDpa("raw-token", null, null);
   }
 
   @Test
@@ -678,14 +679,14 @@ class TenantAdminOnboardingControllerTest {
     // for. This pins that difference so a refactor cannot quietly route counsellor tokens into
     // tenant-admin forwarding; the service-level lookup stays the enforcement point (it answers
     // 404 for a non-tenant-admin token).
-    when(onboardingService.forwardDpa("raw-token", null))
+    when(onboardingService.forwardDpa("raw-token", null, null))
         .thenReturn(
             new TenantAdminOnboardingService.DpaForwardResult(
                 "https://app.example.org/dpa-sign/RAWSIGNTOKEN", "2026-08-29T14:31:07", false));
 
     controller.forwardDpa("raw-token", null);
 
-    verify(onboardingService).forwardDpa("raw-token", null);
+    verify(onboardingService).forwardDpa("raw-token", null, null);
     // the role probe the other three endpoints run is deliberately absent here — there is no
     // counsellor counterpart to dispatch to (CounsellorOnboardingService has no forwardDpa at
     // all), so the role check would only add a second lookup with no branch to take

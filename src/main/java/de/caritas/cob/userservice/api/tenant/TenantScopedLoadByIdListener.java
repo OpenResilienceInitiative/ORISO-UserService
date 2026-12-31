@@ -1,5 +1,6 @@
 package de.caritas.cob.userservice.api.tenant;
 
+import de.caritas.cob.userservice.api.model.AskerOwned;
 import de.caritas.cob.userservice.api.model.TenantAware;
 import de.caritas.cob.userservice.api.model.TenantFilter;
 import jakarta.persistence.EntityNotFoundException;
@@ -34,10 +35,10 @@ public class TenantScopedLoadByIdListener implements LoadEventListener {
           for (var current = type; current != null; current = current.getSuperclass()) {
             for (Filter filter : current.getAnnotationsByType(Filter.class)) {
               if (TenantFilter.NAME.equals(filter.name())) {
-                return TenantFilter.CONDITION_WITH_LEGACY_ROWS_OF_TENANT_ONE.equals(
-                        filter.condition())
-                    ? Boundary.LEGACY_ROWS_OF_TENANT_ONE
-                    : Boundary.STRICT;
+                return TenantFilter.CONDITION.equals(filter.condition())
+                        || TenantFilter.USER_CONDITION.equals(filter.condition())
+                    ? Boundary.STRICT
+                    : Boundary.LEGACY_ROWS_OF_TENANT_ONE;
               }
             }
           }
@@ -61,15 +62,15 @@ public class TenantScopedLoadByIdListener implements LoadEventListener {
     if (currentTenant == null || TenantFilterParameterResolver.UNRESTRICTED.equals(currentTenant)) {
       return;
     }
-    Long rowTenant;
+    TenantAware row;
     // Side effect: a getReference() proxy is initialised here, one select earlier than without it.
     try {
-      rowTenant = ((TenantAware) Hibernate.unproxy(entity)).getTenantId();
+      row = (TenantAware) Hibernate.unproxy(entity);
     } catch (ObjectNotFoundException | EntityNotFoundException missing) {
       // Left to Hibernate: a reference to a missing row fails on first use.
       return;
     }
-    if (isVisible(boundary, rowTenant, currentTenant)) {
+    if (isVisible(boundary, row.getTenantId(), currentTenant) || isOwnRow(event, row)) {
       return;
     }
     if (findById) {
@@ -86,6 +87,16 @@ public class TenantScopedLoadByIdListener implements LoadEventListener {
       return boundary == Boundary.LEGACY_ROWS_OF_TENANT_ONE && LEGACY_TENANT.equals(currentTenant);
     }
     return rowTenant.equals(currentTenant);
+  }
+
+  /** Mirrors {@code :ownAskerId}: the acting advice seeker's own row, in whichever Träger. */
+  private static boolean isOwnRow(LoadEvent event, TenantAware row) {
+    if (!(row instanceof AskerOwned owned) || owned.ownerAskerId() == null) {
+      return false;
+    }
+    var filter = event.getSession().getEnabledFilter(TenantFilter.NAME);
+    return filter != null
+        && owned.ownerAskerId().equals(filter.getParameterValue(TenantFilter.OWN_ASKER_PARAMETER));
   }
 
   /** The argument the tenant filter uses in this session right now, {@code null} if it is off. */

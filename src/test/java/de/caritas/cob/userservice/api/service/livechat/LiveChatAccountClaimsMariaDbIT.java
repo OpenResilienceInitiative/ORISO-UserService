@@ -38,11 +38,18 @@ import org.testcontainers.containers.MariaDBContainer;
   LiveChatInactivityFence.class,
   LiveChatFinishExecutor.class,
   LiveChatAccountClaimService.class,
+  GuestAccountRetention.class,
   LiveChatAccountConversionExecutor.class,
   ArchivedBeforeCleanupStart.class
 })
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
 class LiveChatAccountClaimsMariaDbIT {
+  private static final LiveChatSchedule EVERYTHING_IS_DUE =
+      new LiveChatSchedule(
+          de.caritas.cob.userservice.api.service.deletionsettings.SettingTimeline.always(
+              LiveChatSchedule.JOB_INTERVAL),
+          java.time.LocalDateTime.now().plusDays(2));
+
   private static final MariaDBContainer<?> DATABASE =
       new MariaDBContainer<>("mariadb:10.11").withDatabaseName("userservice");
 
@@ -152,7 +159,8 @@ class LiveChatAccountClaimsMariaDbIT {
   void promotionCommittedWhileCleanupWaitsMakesCleanupSkip() throws Exception {
     assertRace(
         LiveChatAccountLifecycle.PROMOTION_PENDING,
-        () -> assertThat(claims.claimCleanup("synthetic-claim-guest")).isFalse());
+        () ->
+            assertThat(claims.claimCleanup("synthetic-claim-guest", EVERYTHING_IS_DUE)).isFalse());
   }
 
   @Test
@@ -190,7 +198,7 @@ class LiveChatAccountClaimsMariaDbIT {
     assertRace(
         LiveChatAccountLifecycle.PROMOTION_PENDING,
         () ->
-            assertThat(claims.claimNormalFinish("synthetic-claim-guest"))
+            assertThat(claims.claimNormalFinish("synthetic-claim-guest", null))
                 .isEqualTo(LiveChatAccountClaimService.FinishMode.KEEP_IDENTITY));
   }
 
@@ -434,7 +442,7 @@ class LiveChatAccountClaimsMariaDbIT {
   @Test
   void dueCleanupRecoversFinishCrashAfterExternalDisableBeforeMarkerCommit() {
     var id = "synthetic-claim-guest";
-    assertThat(claims.claimNormalFinish(id))
+    assertThat(claims.claimNormalFinish(id, null))
         .isEqualTo(LiveChatAccountClaimService.FinishMode.CONVERTIBLE_FINISH);
     var disabled = new java.util.concurrent.atomic.AtomicBoolean();
     org.mockito.Mockito.doAnswer(
@@ -450,7 +458,7 @@ class LiveChatAccountClaimsMariaDbIT {
     assertThat(records.findById(id).orElseThrow().getLifecycle())
         .isEqualTo(LiveChatAccountLifecycle.FINISH_PENDING);
     // Caller is the existing overdue scheduler/batch; this claim does not select candidates itself.
-    assertThat(claims.claimCleanup(id)).isTrue();
+    assertThat(claims.claimCleanup(id, EVERYTHING_IS_DUE)).isTrue();
     assertThat(records.findById(id).orElseThrow().getLifecycle())
         .isEqualTo(LiveChatAccountLifecycle.CLEANUP_STARTED);
     assertThatThrownBy(
@@ -527,7 +535,7 @@ class LiveChatAccountClaimsMariaDbIT {
 
   @Test
   void explicitUserDeletionCascadesTheClaimRow() {
-    assertThat(claims.claimCleanup("synthetic-claim-guest")).isTrue();
+    assertThat(claims.claimCleanup("synthetic-claim-guest", EVERYTHING_IS_DUE)).isTrue();
     users.deleteById("synthetic-claim-guest");
     assertThat(records.findById("synthetic-claim-guest")).isEmpty();
   }
@@ -535,7 +543,7 @@ class LiveChatAccountClaimsMariaDbIT {
   @Test
   void staleUserUpdateCannotEraseTheSeparateClaim() {
     var stale = users.findById("synthetic-claim-guest").orElseThrow();
-    assertThat(claims.claimCleanup("synthetic-claim-guest")).isTrue();
+    assertThat(claims.claimCleanup("synthetic-claim-guest", EVERYTHING_IS_DUE)).isTrue();
     stale.setEmail("updated-synthetic@example.invalid");
     users.save(stale);
     assertThat(records.findById("synthetic-claim-guest").orElseThrow().getLifecycle())

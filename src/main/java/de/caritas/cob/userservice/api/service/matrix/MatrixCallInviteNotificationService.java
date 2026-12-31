@@ -239,7 +239,7 @@ public class MatrixCallInviteNotificationService {
       return false;
     var members = matrix.getCallRoomMembers(sourceRoom).orElse(null);
     if (members == null || !members.contains(sender)) return false;
-    var actor = identity(sender, session.getTenantId()).orElse(null);
+    var actor = identity(sender, session.getTenantId(), session.getSessionId()).orElse(null);
     if (actor == null || !lifecycle.isActiveRecipient(actor.id())) return false;
     // The room names this call of this conversation, and the sender created it and wrote that
     // binding (shared with bind()).
@@ -262,7 +262,10 @@ public class MatrixCallInviteNotificationService {
                     ? java.util.Set.of()
                     : members.stream()
                         .filter(member -> !member.equals(sender))
-                        .filter(member -> identity(member, session.getTenantId()).isPresent())
+                        .filter(
+                            member ->
+                                identity(member, session.getTenantId(), session.getSessionId())
+                                    .isPresent())
                         .collect(java.util.stream.Collectors.toSet()))
             .build();
     boolean registered =
@@ -282,7 +285,7 @@ public class MatrixCallInviteNotificationService {
         .filter(members::contains)
         .distinct()
         .filter(member -> !member.equals(sender))
-        .map(member -> identity(member, session.getTenantId()))
+        .map(member -> identity(member, session.getTenantId(), session.getSessionId()))
         .flatMap(Optional::stream)
         .distinct()
         .filter(recipient -> !recipient.id().equals(actor.id()))
@@ -323,12 +326,13 @@ public class MatrixCallInviteNotificationService {
     }
   }
 
-  private Optional<Identity> identity(String matrixId, Long tenantId) {
+  private Optional<Identity> identity(String matrixId, Long tenantId, Long sessionId) {
     var user =
         users
             .findByMatrixUserIdAndDeleteDateIsNull(matrixId)
             .filter(value -> Objects.equals(value.getTenantId(), tenantId))
             .filter(value -> value.getUserId() != null)
+            .or(() -> SessionSeekers.withMatrixId(users, sessionId, matrixId))
             .map(value -> new Identity(value.getUserId(), false));
     return user.or(
         () ->

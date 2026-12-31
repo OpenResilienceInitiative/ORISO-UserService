@@ -7,6 +7,7 @@ import de.caritas.cob.userservice.api.adapters.matrix.MatrixSynapseService;
 import de.caritas.cob.userservice.api.adapters.web.dto.AgencyDTO;
 import de.caritas.cob.userservice.api.adapters.web.dto.ChatDTO;
 import de.caritas.cob.userservice.api.adapters.web.dto.CreateChatResponseDTO;
+import de.caritas.cob.userservice.api.admin.service.asker.GroupChatSystemAccounts;
 import de.caritas.cob.userservice.api.exception.httpresponses.BadRequestException;
 import de.caritas.cob.userservice.api.exception.httpresponses.CustomValidationHttpStatusException;
 import de.caritas.cob.userservice.api.exception.httpresponses.InternalServerErrorException;
@@ -19,7 +20,6 @@ import de.caritas.cob.userservice.api.model.GroupChatParticipant;
 import de.caritas.cob.userservice.api.model.Session;
 import de.caritas.cob.userservice.api.model.Session.RegistrationType;
 import de.caritas.cob.userservice.api.model.Session.SessionStatus;
-import de.caritas.cob.userservice.api.model.User;
 import de.caritas.cob.userservice.api.port.out.ConsultantRepository;
 import de.caritas.cob.userservice.api.port.out.GroupChatParticipantRepository;
 import de.caritas.cob.userservice.api.service.ChatService;
@@ -244,7 +244,8 @@ public class CreateChatFacade {
     session.setTenantId(consultant.getTenantId());
 
     // Use a tenant-scoped system user for group chats (user_id is NOT NULL in database).
-    var systemUser = resolveOrCreateGroupChatSystemUser(consultant);
+    var systemUser =
+        GroupChatSystemAccounts.resolveOrCreate(userRepository, consultant.getTenantId());
     session.setUser(systemUser);
 
     // Get consulting type from agency
@@ -515,32 +516,5 @@ public class CreateChatFacade {
           String.format("Consultant with id %s is not assigned to any agency", consultant.getId()));
     }
     return consultant.getConsultantAgencies().iterator().next().getAgencyId();
-  }
-
-  private User resolveOrCreateGroupChatSystemUser(Consultant consultant) {
-    Long tenantId = consultant.getTenantId();
-    String tenantScopedSystemUserId =
-        "group-chat-system-" + (tenantId == null ? "default" : tenantId);
-
-    return userRepository
-        .findByUserIdAndDeleteDateIsNull(tenantScopedSystemUserId)
-        .or(() -> userRepository.findByUserIdAndDeleteDateIsNull("group-chat-system"))
-        .orElseGet(
-            () -> {
-              log.warn(
-                  "Group chat system user not found for tenant {}. Creating fallback system user {}.",
-                  tenantId,
-                  tenantScopedSystemUserId);
-              User fallbackSystemUser =
-                  new User(
-                      tenantScopedSystemUserId,
-                      null,
-                      tenantScopedSystemUserId,
-                      tenantScopedSystemUserId + "@oriso.local",
-                      true);
-              fallbackSystemUser.setTenantId(tenantId);
-              fallbackSystemUser.setNotificationsEnabled(false);
-              return userRepository.save(fallbackSystemUser);
-            });
   }
 }

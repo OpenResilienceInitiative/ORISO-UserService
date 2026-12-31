@@ -10,6 +10,9 @@ import de.caritas.cob.userservice.api.service.chat.RecurringGroupStopCoordinator
 import java.util.Objects;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.TransactionTemplate;
 
 @Service
 @RequiredArgsConstructor
@@ -21,6 +24,7 @@ public class CircleEndService {
   private final RecurringGroupStopCoordinator stops;
   private final MatrixCallGuestService guests;
   private final MatrixCallLifecycleService lifecycle;
+  private final PlatformTransactionManager transactions;
 
   public void end(AuthenticatedUser actor, String room, String call, String media, long deadline) {
     if (!actor.isConsultant() || room == null || call == null || media == null) throw changed();
@@ -81,6 +85,29 @@ public class CircleEndService {
   void finish(MatrixCallBinding binding, long deadline) {
     long now = System.currentTimeMillis();
     if (!Objects.equals(deadline, binding.moderatorReconnectDeadline(now))) throw changed();
+    end(binding, now);
+  }
+
+  /**
+   * The owner deleted the circle (ORISO-Frontend#2730): whatever call still runs in its room ends
+   * now. The caller holds the circle's row lock, so no further call can be bound to it. The calls
+   * are looked up in a transaction of their own: the caller's may have read before it got the lock
+   * and would miss a call bound in between.
+   */
+  public void endCallsOf(String room) {
+    var latest = new TransactionTemplate(transactions);
+    latest.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+    latest.setReadOnly(true);
+    for (var id : latest.execute(status -> bindings.findRunningIds(room))) {
+      bindings
+          .lockById(id)
+          .filter(binding -> room.equals(binding.getSourceRoomId()))
+          .filter(binding -> binding.getEndedAt() == null)
+          .ifPresent(binding -> end(binding, System.currentTimeMillis()));
+    }
+  }
+
+  private void end(MatrixCallBinding binding, long now) {
     var members =
         binding.getDevices().values().stream().map(d -> d.getSenderMatrixId()).distinct().toList();
     binding.finishExplicitly(now);

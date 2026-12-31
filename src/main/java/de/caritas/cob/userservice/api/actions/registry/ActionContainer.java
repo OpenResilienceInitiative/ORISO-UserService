@@ -4,6 +4,7 @@ import de.caritas.cob.userservice.api.actions.ActionCommand;
 import java.util.LinkedHashSet;
 import java.util.NoSuchElementException;
 import java.util.Set;
+import java.util.function.BooleanSupplier;
 import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
 
@@ -44,6 +45,23 @@ public class ActionContainer<T> {
    * @param executionTarget the execution target
    */
   public void executeActions(T executionTarget) {
-    actionsToExecute.forEach(sessionActionCommand -> sessionActionCommand.execute(executionTarget));
+    executeActions(executionTarget, () -> true);
+  }
+
+  /**
+   * Executes the collected {@link ActionCommand}s as long as the caller may go on.
+   *
+   * @param executionTarget the execution target
+   * @param goOn asked before each action; false leaves out that action and all later ones
+   * @return whether every action was executed
+   */
+  public boolean executeActions(T executionTarget, BooleanSupplier goOn) {
+    for (var action : actionsToExecute) {
+      if (!goOn.getAsBoolean()) {
+        return false;
+      }
+      action.execute(executionTarget);
+    }
+    return true;
   }
 }

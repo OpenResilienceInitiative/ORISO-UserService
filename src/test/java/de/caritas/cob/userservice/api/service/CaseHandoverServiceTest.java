@@ -730,14 +730,7 @@ class CaseHandoverServiceTest {
   }
 
   @ParameterizedTest
-  @ValueSource(
-      strings = {
-        "other-owner",
-        "wrong-tenant",
-        "technical-tenant",
-        "missing-tenant",
-        "user-tenant"
-      })
+  @ValueSource(strings = {"other-owner", "wrong-tenant", "technical-tenant", "missing-tenant"})
   void consentPreference_rejectsReadAndSaveOutsideOwnerTenant(String scenario) {
     asker.setTenantId(7L);
     TenantContext.setCurrentTenant(7L);
@@ -751,7 +744,6 @@ class CaseHandoverServiceTest {
       case "wrong-tenant" -> TenantContext.setCurrentTenant(8L);
       case "technical-tenant" -> TenantContext.setCurrentTenant(0L);
       case "missing-tenant" -> TenantContext.clear();
-      case "user-tenant" -> asker.setTenantId(8L);
       default -> throw new AssertionError(scenario);
     }
     try {
@@ -761,6 +753,17 @@ class CaseHandoverServiceTest {
       assertFalse(session.isAlwaysAskBeforeAdditionalAccess());
       verify(sessionRepository, never()).save(any());
       verify(sessionRepository, never()).updateAdditionalAccessPreference(anyLong(), anyBoolean());
+    } finally {
+      TenantContext.clear();
+    }
+  }
+
+  @Test
+  void consentPreference_belongsToTheOwnerEvenWhenRegisteredWithAnotherTenant() {
+    asker.setTenantId(8L);
+    TenantContext.setCurrentTenant(7L);
+    try {
+      caseHandoverService.getConsentPreference(123L);
     } finally {
       TenantContext.clear();
     }
@@ -2751,6 +2754,7 @@ class CaseHandoverServiceTest {
     assertEquals(recipient, session.getConsultant());
     verify(sessionOwnershipService, times(1))
         .updateOwner(eq(session), eq(recipient), eq(SessionStatus.IN_PROGRESS), any());
+    verify(sessionSupervisorFacade).queueFormerOwnerRemoval(session, requester, recipient);
   }
 
   /** FE#2851: a previous owner who accepts an offer owns the case again, as after a request. */
@@ -2958,10 +2962,26 @@ class CaseHandoverServiceTest {
   }
 
   @Test
-  void getRequestStatus_adviceSeekerOfAnotherTenantCannotReadAClosedRequest() {
+  void getRequestStatus_ownerRegisteredWithAnotherTenantReadsTheClosedRequest() {
+    // ORISO-Frontend#3066: the conversation belongs to its Träger, the account may not.
     CaseHandoverRequest request = pendingConsentRequest();
     request.setStatus(CaseHandoverRequest.Status.GRANTED);
     asker.setTenantId(8L);
+    when(authenticatedUser.isAdviceSeeker()).thenReturn(true);
+    when(caseHandoverRequestRepository.findWithoutLockByIdAndSessionId(88L, 123L))
+        .thenReturn(Optional.of(request));
+
+    assertEquals("GRANTED", caseHandoverService.getRequestStatus(123L, 88L).getStatus());
+  }
+
+  @Test
+  void getRequestStatus_anotherAdviceSeekerOfAnotherTenantCannotReadAClosedRequest() {
+    CaseHandoverRequest request = pendingConsentRequest();
+    request.setStatus(CaseHandoverRequest.Status.GRANTED);
+    User stranger = new User();
+    stranger.setUserId("stranger");
+    stranger.setTenantId(8L);
+    when(userAccountService.retrieveValidatedUser()).thenReturn(stranger);
     when(authenticatedUser.isAdviceSeeker()).thenReturn(true);
     when(caseHandoverRequestRepository.findWithoutLockByIdAndSessionId(88L, 123L))
         .thenReturn(Optional.of(request));
@@ -3302,6 +3322,7 @@ class CaseHandoverServiceTest {
   void requestAccess_attachesTheNewOwnersStandingSupervisor_WhenGranted() {
     caseHandoverService.requestAccess(123L, "COUNSELLOR_LEFT", "Colleague is unavailable.");
 
+    verify(sessionSupervisorFacade).queueFormerOwnerRemoval(session, previous, requester);
     verify(sessionSupervisorFacade).attachStandingSupervisorIfAssigned(123L, requester);
   }
 
@@ -4124,6 +4145,7 @@ class CaseHandoverServiceTest {
     assertTrue(status.isCanViewContent());
     // ADR-002: the cover counsellor keeps their Matrix membership; the curtain re-hides them.
     verify(matrixSynapseService, never()).removeUserFromRoom(any(), any(), any());
+    verify(sessionSupervisorFacade).queueFormerOwnerRemoval(session, requester, previous);
     verify(sessionSupervisorFacade).attachStandingSupervisorIfAssigned(123L, previous);
   }
 
@@ -5916,6 +5938,7 @@ class CaseHandoverServiceTest {
 
     caseHandoverService.resolveClientConsent(123L, 88L, true);
 
+    verify(sessionSupervisorFacade).queueFormerOwnerRemoval(session, previous, requester);
     verify(sessionSupervisorFacade).attachStandingSupervisorIfAssigned(123L, requester);
   }
 

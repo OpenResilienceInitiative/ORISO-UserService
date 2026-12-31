@@ -2,6 +2,8 @@ package de.caritas.cob.userservice.api.adapters.matrix;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import ch.qos.logback.classic.Level;
+import de.caritas.cob.userservice.testutils.LogbackCaptor;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -135,5 +137,70 @@ class MatrixSynapseServiceAdminPowerTest {
 
   private String tokenOf(String mxid) {
     return gateway.loginAsUserAccessToken(mxid);
+  }
+
+  /** After a transfer the owner holds 50 and only the creator 100 (ORISO-Frontend#3066). */
+  @Test
+  void aKeptRoomGetsTheAdminWhenTheCreatorWithoutOwnershipIsTheOnlyOneAt100() {
+    String room = homeserver.createRoom(COUNSELLOR);
+    homeserver.member(room, OWNER, 50);
+
+    assertThat(gateway.keepRoomOwnedWithout(room, COUNSELLOR)).isTrue();
+
+    assertThat(homeserver.powerOf(room, ADMIN)).isEqualTo(100);
+    assertThat(homeserver.isMember(room, ADMIN)).isTrue();
+  }
+
+  @Test
+  void theOwnerAt50LeavingNeedsNothingWhileTheCreatorStays() {
+    String room = homeserver.createRoom(OWNER);
+    homeserver.member(room, COUNSELLOR, 50);
+
+    assertThat(gateway.keepRoomOwnedWithout(room, COUNSELLOR)).isTrue();
+
+    assertThat(homeserver.members(room)).doesNotContain(ADMIN);
+  }
+
+  @Test
+  void aKeptRoomWithAnotherMemberAt100IsLeftAlone() {
+    String room = homeserver.createRoom(COUNSELLOR);
+    homeserver.member(room, OWNER, 100);
+
+    assertThat(gateway.keepRoomOwnedWithout(room, COUNSELLOR)).isTrue();
+
+    assertThat(homeserver.members(room)).doesNotContain(ADMIN);
+  }
+
+  @Test
+  void aKeptRoomSynapseNoLongerHasDoesNotHoldTheAccountBack() {
+    assertThat(gateway.keepRoomOwnedWithout("!gone:matrix.example", COUNSELLOR)).isTrue();
+  }
+
+  @Test
+  void anUnreadableStateOfARoomThatStillExistsHoldsTheAccountBack() {
+    String room = homeserver.createRoom(COUNSELLOR);
+    var spied = org.mockito.Mockito.spy(gateway);
+    org.mockito.Mockito.doReturn(java.util.Optional.empty()).when(spied).readRoomState(room);
+
+    assertThat(spied.keepRoomOwnedWithout(room, COUNSELLOR)).isFalse();
+  }
+
+  @Test
+  void aRoomWhosePowerLevelsAreMalformedHoldsTheAccountBackAndIsNotNamedInTheLog() {
+    String room = homeserver.createRoom(COUNSELLOR);
+    var spied = org.mockito.Mockito.spy(gateway);
+    org.mockito.Mockito.doReturn(java.util.Optional.of(java.util.Collections.singletonList(null)))
+        .when(spied)
+        .readRoomState(room);
+
+    try (var log = LogbackCaptor.forClass(MatrixSynapseService.class)) {
+      assertThat(spied.keepRoomOwnedWithout(room, COUNSELLOR)).isFalse();
+
+      assertThat(log.messages(Level.WARN))
+          .singleElement()
+          .asString()
+          .contains("mx-room#")
+          .doesNotContain(room);
+    }
   }
 }

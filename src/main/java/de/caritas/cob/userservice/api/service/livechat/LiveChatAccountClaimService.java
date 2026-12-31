@@ -15,6 +15,9 @@ import de.caritas.cob.userservice.api.port.out.UserRepository;
 import de.caritas.cob.userservice.api.service.session.LiveChatRetention;
 import java.time.LocalDateTime;
 import java.util.Collection;
+import java.util.EnumSet;
+import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -33,11 +36,15 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 @RequiredArgsConstructor
 public class LiveChatAccountClaimService {
+  private static final Set<SessionStatus> RUNNING =
+      EnumSet.of(SessionStatus.NEW, SessionStatus.IN_PROGRESS);
+
   private final @NonNull LiveChatInactivityFence inactivity;
   private final @NonNull UserRepository users;
   private final @NonNull SessionRepository sessions;
   private final @NonNull LiveChatAccountClaimRepository records;
   private final @NonNull ArchivedBeforeCleanupStart archivedBeforeCleanupStart;
+  private final @NonNull GuestAccountRetention guestAccounts;
 
   @Transactional(propagation = Propagation.REQUIRES_NEW)
   public LiveChatAccountClaim claimConversion(String userId, String intentId, String password) {
@@ -84,63 +91,119 @@ public class LiveChatAccountClaimService {
     return records.save(claim);
   }
 
+  /**
+   * The claim before the login behind a forgotten live chat is locked. Refused when forgotten live
+   * chats are not all the person has: counselling at another centre or Träger, a live chat that is
+   * still running, or a group chat would be lost with the login (ORISO-Frontend#3066). Read again
+   * under the guest and session locks.
+   *
+   * @param schedule tells which live chats are forgotten and end now as well
+   */
   @Transactional(propagation = Propagation.REQUIRES_NEW)
-  public boolean claimCleanup(String userId) {
-    return claimCleanup(userId, ignored -> true, true).isPresent();
+  public boolean claimCleanup(String userId, LiveChatSchedule schedule) {
+    return claimCleanup(
+            userId,
+            user ->
+                !isCounselledElsewhere(user, sessions.findByUserForUpdate(user), endsNow(schedule)),
+            true)
+        .isPresent();
+  }
+
+  /**
+   * Whether an account has more than forgotten live chats. Its login stays, so only the forgotten
+   * chat itself may be ended. An earlier claim does not change that; only a conversion in progress
+   * goes first.
+   */
+  @Transactional(readOnly = true)
+  public boolean keepsLoginForOtherCounselling(String userId, LiveChatSchedule schedule) {
+    if (records.existsByUserIdAndLifecycle(userId, LiveChatAccountLifecycle.PROMOTION_PENDING))
+      return false;
+    return users
+        .findById(userId)
+        .filter(user -> isCounselledElsewhere(user, sessions.findByUser(user), endsNow(schedule)))
+        .isPresent();
+  }
+
+  private static Predicate<Session> endsNow(LiveChatSchedule schedule) {
+    return liveChat -> schedule.isDue(liveChat.getUpdateDate());
+  }
+
+  /** Whether the login is still needed once the live chats that match {@code endsNow} are over. */
+  private boolean isCounselledElsewhere(
+      User user, Collection<Session> conversations, Predicate<Session> endsNow) {
+    return conversations.stream()
+            .anyMatch(
+                session ->
+                    LiveChatRetention.isRegisteredCounselling(session)
+                        || RUNNING.contains(session.getStatus()) && !endsNow.test(session))
+        || users.takesPartInGroupChat(user.getUserId());
+  }
+
+  /**
+   * Whether finishing one live chat by hand leaves the login alone, by the rule for forgotten
+   * chats. Temporary accounts have their own lifetime and are not covered.
+   */
+  private boolean keepsLoginAfterFinishing(User user, Long finishedSessionId) {
+    return !user.isTemporaryAccount()
+        && isCounselledElsewhere(
+            user,
+            sessions.findByUser(user),
+            session -> Objects.equals(session.getId(), finishedSessionId));
   }
 
   /**
    * The anonymous clean-up's claim. The candidates were read without locks, and an archived Live
    * Chat can be restored in between (it comes back as ended, its 48 hours start again): under the
-   * guest and session locks every session must still be over and older than {@code cutoff}, or the
-   * guest waits for a later run. {@link #restoreArchivedLiveChat} takes the guest lock first, so a
-   * restore and this claim cannot cross.
+   * guest and session locks {@link GuestAccountRetention#accountGoes} must still hold in {@code
+   * schedule}, or the guest waits for a later run. {@link #restoreArchivedLiveChat} takes the guest
+   * lock first, so a restore and this claim cannot cross.
    */
   @Transactional(propagation = Propagation.REQUIRES_NEW)
-  public boolean claimOverdueCleanup(String userId, LocalDateTime cutoff) {
+  public boolean claimOverdueCleanup(String userId, LiveChatSchedule schedule) {
     return claimCleanup(
             userId,
             user -> {
               var entries = sessions.findByUserForUpdate(user);
-              return entries.stream()
-                  .allMatch(
-                      session ->
-                          LiveChatRetention.RETAINED_STATES.contains(session.getStatus())
-                              && session.getUpdateDate() != null
-                              && session.getUpdateDate().isBefore(cutoff)
-                              && !archivedBeforeCleanupStart.keeps(session));
+              return guestAccounts.accountGoes(userId, entries, schedule)
+                  && entries.stream().noneMatch(archivedBeforeCleanupStart::keeps);
             },
             true)
         .isPresent();
   }
 
   /**
-   * Marks one overdue live chat of a guest who kept the account for deletion (ORISO-Admin#1366).
-   * The account and its other conversations stay. Checked under the locks {@link
-   * #restoreArchivedLiveChat} takes, because the Matrix room goes next and cannot be brought back:
-   * a chat restored since the selection is no longer due, a marked one is no longer restored.
+   * Marks one overdue live chat for deletion whose account stays: the guest kept it
+   * (ORISO-Admin#1366), or it has conversations that are not over, registered counselling or a
+   * group chat (ORISO-Frontend#3066). The account and its other conversations stay. Checked under
+   * the locks {@link #restoreArchivedLiveChat} takes, because the Matrix room goes next and cannot
+   * be brought back: a chat restored since the selection is no longer due, a marked one is no
+   * longer restored.
    *
    * @return whether the chat is marked now
    */
   @Transactional(propagation = Propagation.REQUIRES_NEW)
-  public boolean claimOverdueChatOfKeptAccount(Long sessionId, LocalDateTime cutoff) {
+  public boolean claimOverdueChatOfKeptAccount(Long sessionId, LiveChatSchedule schedule) {
     var userId = sessions.findUserIdBySessionId(sessionId).orElse(null);
     if (userId == null) return false;
     inactivity.lockIfPresent(userId);
     var user = users.findByUserIdForUpdate(userId).orElse(null);
     if (user == null) return false;
     var claim = records.findForUpdate(userId).orElse(null);
-    if (claim == null || claim.getLifecycle() != LiveChatAccountLifecycle.PROMOTED) return false;
+    if (claim != null && claim.getLifecycle() == LiveChatAccountLifecycle.PROMOTION_PENDING)
+      return false;
+    var entries = sessions.findByUserForUpdate(user);
+    boolean accountWasKept =
+        claim != null && claim.getLifecycle() == LiveChatAccountLifecycle.PROMOTED;
+    // Then the whole account goes, in the step before this one.
+    if (!accountWasKept && guestAccounts.accountGoes(userId, entries, schedule)) return false;
     if (archivedBeforeCleanupStart.guestsKept(Set.of(userId)).contains(userId)) return false;
     var due =
-        sessions.findByUserForUpdate(user).stream()
+        entries.stream()
             .filter(session -> session.getId().equals(sessionId))
             .filter(LiveChatRetention::isLiveChat)
             .filter(session -> session.getRegistrationType() == RegistrationType.ANONYMOUS)
             .filter(session -> LiveChatRetention.RETAINED_STATES.contains(session.getStatus()))
-            .filter(
-                session ->
-                    session.getUpdateDate() != null && session.getUpdateDate().isBefore(cutoff))
+            .filter(session -> schedule.isDue(session.getUpdateDate()))
             .findFirst();
     due.ifPresent(
         session -> {
@@ -226,35 +289,63 @@ public class LiveChatAccountClaimService {
         .collect(Collectors.toSet());
   }
 
-  /**
-   * Checks eligibility under the guest and session locks, then commits the claim before external
-   * identity deletion starts. Waiting and accepting must respect the claim even when the later
-   * deletion transaction rolls back.
-   */
+  /** The claim on the account of a guest who went silent in the queue; see {@link #expired}. */
   @Transactional(propagation = Propagation.REQUIRES_NEW)
   public boolean claimExpiredQueueCleanup(String userId, LocalDateTime holdCutoff) {
     return claimCleanup(
             userId,
-            user -> {
-              var entries = sessions.findByUserForUpdate(user);
-              return !entries.isEmpty()
-                  && entries.stream()
-                      .allMatch(
-                          session ->
-                              session.getStatus() == SessionStatus.NEW
-                                  && session.getRegistrationType() == RegistrationType.ANONYMOUS
-                                  && session.getConsultant() == null
-                                  && session.getUpdateDate() != null
-                                  && session.getUpdateDate().isBefore(holdCutoff));
-            },
+            user ->
+                expired(sessions.findByUserForUpdate(user), holdCutoff)
+                    && !guestAccounts.keepsAccount(userId),
             false)
         .isPresent();
+  }
+
+  /**
+   * For a guest who went silent in the queue but keeps the account for a group chat
+   * (ORISO-Frontend#3066): marks only the waiting chats for deletion, under the same locks.
+   *
+   * @return the ids of the chats marked now or before
+   */
+  @Transactional(propagation = Propagation.REQUIRES_NEW)
+  public List<Long> claimExpiredQueueChatsOfKeptAccount(String userId, LocalDateTime holdCutoff) {
+    inactivity.lockIfPresent(userId);
+    var user = users.findByUserIdForUpdate(userId).orElse(null);
+    if (user == null || records.findForUpdate(userId).isPresent()) return List.of();
+    var entries = sessions.findByUserForUpdate(user);
+    if (!expired(entries, holdCutoff) || !guestAccounts.keepsAccount(userId)) return List.of();
+    entries.stream()
+        .filter(session -> session.getDeleteDate() == null)
+        .forEach(
+            session -> {
+              session.setDeleteDate(CustomLocalDateTime.nowInUtc());
+              sessions.save(session);
+            });
+    return entries.stream().map(Session::getId).toList();
+  }
+
+  /** Whether every conversation is a queue entry nobody took and nobody came back to. */
+  private static boolean expired(Collection<Session> entries, LocalDateTime holdCutoff) {
+    return !entries.isEmpty()
+        && entries.stream()
+            .allMatch(
+                session ->
+                    session.getStatus() == SessionStatus.NEW
+                        && session.getRegistrationType() == RegistrationType.ANONYMOUS
+                        && session.getConsultant() == null
+                        && session.getUpdateDate() != null
+                        && session.getUpdateDate().isBefore(holdCutoff));
   }
 
   public boolean hasCleanupStarted(String userId) {
     return records.existsByUserIdAndLifecycle(userId, LiveChatAccountLifecycle.CLEANUP_STARTED);
   }
 
+  /**
+   * Checks eligibility under the guest and session locks, then commits the claim before external
+   * identity deletion starts. Waiting and accepting must respect the claim even when the later
+   * deletion transaction rolls back.
+   */
   private Optional<User> claimCleanup(
       String userId, Predicate<User> stillEligible, boolean allowFinishedClaim) {
     inactivity.lockIfPresent(userId);
@@ -285,9 +376,13 @@ public class LiveChatAccountClaimService {
     KEEP_IDENTITY
   }
 
-  /** Claims the reason before disable; legacy lifecycle gaps cannot become reactivation proof. */
+  /**
+   * Claims the reason before disable; legacy lifecycle gaps cannot become reactivation proof. The
+   * login stays, and nothing is claimed, while the person is counselled elsewhere
+   * (ORISO-Frontend#3066): the rule of {@link #claimCleanup(String, LiveChatSchedule)}.
+   */
   @Transactional(propagation = Propagation.REQUIRES_NEW)
-  public FinishMode claimNormalFinish(String userId) {
+  public FinishMode claimNormalFinish(String userId, Long finishedSessionId) {
     var inactivityStates = inactivity.lockIfPresent(userId);
     var user = locked(userId);
     var claim = records.findForUpdate(userId).orElse(null);
@@ -315,6 +410,7 @@ public class LiveChatAccountClaimService {
     if (sessions.findByUser(user).stream()
         .noneMatch(s -> s.getRegistrationType() == RegistrationType.ANONYMOUS))
       throw new ConflictException("Account has no anonymous Live Chat");
+    if (keepsLoginAfterFinishing(user, finishedSessionId)) return FinishMode.KEEP_IDENTITY;
     records.save(
         new LiveChatAccountClaim(
             userId,
@@ -346,14 +442,33 @@ public class LiveChatAccountClaimService {
     }
   }
 
-  /** Serialize direct identity deactivation with promotion, including after the last Live Chat. */
+  /**
+   * Serialize direct identity deactivation with promotion, including after the last Live Chat.
+   * Refused while the person takes part in a group chat: the login stays for it
+   * (ORISO-Frontend#3066).
+   */
   @Transactional(propagation = Propagation.REQUIRES_NEW)
   public boolean claimIdentityDeactivation(String userId) {
+    return claimIdentityDeactivation(userId, user -> guestAccounts.keepsForGroupChat(userId));
+  }
+
+  /**
+   * The same for a live chat of a registered or temporary account that is finished by hand. Refused
+   * while the person is counselled elsewhere, as in {@link #claimNormalFinish}.
+   */
+  @Transactional(propagation = Propagation.REQUIRES_NEW)
+  public boolean claimIdentityDeactivationAfterFinish(String userId, Long finishedSessionId) {
+    return claimIdentityDeactivation(
+        userId, user -> keepsLoginAfterFinishing(user, finishedSessionId));
+  }
+
+  private boolean claimIdentityDeactivation(String userId, Predicate<User> keepsLogin) {
     inactivity.lockIfPresent(userId);
     var user = users.findByUserIdForUpdate(userId).orElse(null);
     if (user == null) return false;
     var claim = records.findForUpdate(userId).orElse(null);
     if (claim != null) return claim.getLifecycle() == LiveChatAccountLifecycle.CLEANUP_STARTED;
+    if (keepsLogin.test(user)) return false;
     if (sessions.findByUser(user).stream()
         .anyMatch(s -> s.getRegistrationType() == RegistrationType.ANONYMOUS)) {
       records.save(new LiveChatAccountClaim(userId, LiveChatAccountLifecycle.CLEANUP_STARTED));

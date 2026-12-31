@@ -222,8 +222,60 @@ class AddonContextServiceTest {
     assertThatThrownBy(() -> service.contextOf(ASKER_ID, 1L)).isInstanceOf(NotFoundException.class);
     assertThatThrownBy(() -> service.contextOf(CONSULTANT_ID, 3L))
         .isInstanceOf(NotFoundException.class);
-    verify(sessionRepository, never()).findByUserUserId(anyString());
     verify(sessionRepository, never()).findByConsultantId(anyString(), any(Pageable.class));
+  }
+
+  /** ORISO-Frontend#3066: counselled by tenant 1 as well, so tenant 1 sees its own part only. */
+  @Test
+  void anAskerOfAnotherTenantIsKnownWhereTheyAreCounselled() {
+    var asker = new User();
+    asker.setUserId(ASKER_ID);
+    asker.setTenantId(2L);
+    when(userRepository.findByUserIdAndDeleteDateIsNull(ASKER_ID)).thenReturn(Optional.of(asker));
+    var deleted = session(23L, 7L, consultant, SessionStatus.DONE, 3L);
+    deleted.setDeleteDate(java.time.LocalDateTime.now());
+    // A deleted conversation is neither a reason to know the person nor part of the answer.
+    var deletedHere = session(24L, 9L, consultant, SessionStatus.DONE, 1L);
+    deletedHere.setDeleteDate(java.time.LocalDateTime.now());
+    when(sessionRepository.findByUserUserId(ASKER_ID))
+        .thenReturn(
+            List.of(
+                session(21L, 7L, consultant, SessionStatus.IN_PROGRESS, 1L),
+                session(22L, 8L, consultant, SessionStatus.IN_PROGRESS, 2L),
+                deleted,
+                deletedHere));
+
+    var context = service.contextOf(ASKER_ID, 1L);
+
+    assertThat(context.sessions())
+        .containsExactly(new SessionRef(21L, 7L, CONSULTANT_ID, "IN_PROGRESS"));
+    assertThat(context.agencyIds()).containsExactly(7L);
+    assertThatThrownBy(() -> service.contextOf(ASKER_ID, 3L)).isInstanceOf(NotFoundException.class);
+  }
+
+  @Test
+  void askerSeesEachCounsellorOnce_andNoneOfAnExcludedConversation() {
+    var asker = new User();
+    asker.setUserId(ASKER_ID);
+    asker.setTenantId(1L);
+    var second = counsellor("second");
+    var elsewhere = counsellor("elsewhere");
+    var former = counsellor("former");
+    var deleted = session(4L, 7L, former, SessionStatus.DONE, 1L);
+    deleted.setDeleteDate(java.time.LocalDateTime.now());
+    when(userRepository.findByUserIdAndDeleteDateIsNull(ASKER_ID)).thenReturn(Optional.of(asker));
+    when(sessionRepository.findByUserUserId(ASKER_ID))
+        .thenReturn(
+            List.of(
+                session(1L, 7L, consultant, SessionStatus.IN_PROGRESS, 1L),
+                session(2L, 8L, second, SessionStatus.IN_PROGRESS, 1L),
+                session(3L, 9L, elsewhere, SessionStatus.IN_PROGRESS, 2L),
+                deleted,
+                session(5L, 7L, consultant, SessionStatus.DONE, 1L)));
+
+    assertThat(service.contextOf(ASKER_ID, 1L).consultants())
+        .extracting("id")
+        .containsExactly(CONSULTANT_ID, "second");
   }
 
   @Test
@@ -250,6 +302,14 @@ class AddonContextServiceTest {
         .isInstanceOf(BadRequestException.class);
     assertThatThrownBy(() -> service.contextOf(ASKER_ID, 0L))
         .isInstanceOf(BadRequestException.class);
+  }
+
+  private static Consultant counsellor(String id) {
+    var counsellor = new Consultant();
+    counsellor.setId(id);
+    counsellor.setFirstName(id);
+    counsellor.setLastName("Test");
+    return counsellor;
   }
 
   private static Session session(

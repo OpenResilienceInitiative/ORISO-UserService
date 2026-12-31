@@ -35,13 +35,15 @@ final class AdminLogsTestDatabase implements AutoCloseable {
         "CREATE TABLE session_supervisor (id BIGINT PRIMARY KEY, session_id BIGINT,"
             + " supervisor_consultant_id VARCHAR(36), added_by_consultant_id VARCHAR(36),"
             + " removed_by_consultant_id VARCHAR(36), added_date DATETIME, removed_date DATETIME,"
-            + " replaces_session_supervisor_id BIGINT NULL, notes TEXT)");
+            + " replaces_session_supervisor_id BIGINT NULL, notes TEXT,"
+            + " added_by_replaced BOOLEAN NOT NULL DEFAULT FALSE)");
     jdbc.execute(
         "CREATE TABLE case_handover_request (id BIGINT PRIMARY KEY, session_id BIGINT, status"
             + " VARCHAR(40), audit_outcome VARCHAR(100), reason_code VARCHAR(100), reason_label"
             + " VARCHAR(255), explanation TEXT, client_consent_required TINYINT, policy_authority"
             + " VARCHAR(255), created_at DATETIME, resolved_at DATETIME, extended_at DATETIME,"
-            + " requester_consultant_id VARCHAR(36), previous_consultant_id VARCHAR(36))");
+            + " requester_consultant_id VARCHAR(36), previous_consultant_id VARCHAR(36),"
+            + " deleted_requester_id VARCHAR(36), deleted_previous_consultant_id VARCHAR(36))");
   }
 
   void consultant(String id, String username, String displayName) {
@@ -63,7 +65,7 @@ final class AdminLogsTestDatabase implements AutoCloseable {
       String removedBy,
       Long replaces) {
     jdbc.update(
-        "INSERT INTO session_supervisor VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)",
+        "INSERT INTO session_supervisor VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, FALSE)",
         id,
         sessionId,
         supervisor,
@@ -77,12 +79,22 @@ final class AdminLogsTestDatabase implements AutoCloseable {
   void handover(long id, long sessionId, String status, String requester, LocalDateTime created) {
     jdbc.update(
         "INSERT INTO case_handover_request VALUES (?, ?, ?, 'OUTCOME', 'OTHER_EMERGENCY',"
-            + " 'Other emergency', 'why', 0, 'policy', ?, NULL, NULL, ?, NULL)",
+            + " 'Other emergency', 'why', 0, 'policy', ?, NULL, NULL, ?, NULL, NULL, NULL)",
         id,
         sessionId,
         status,
         created,
         requester);
+  }
+
+  /** What the account deletion leaves of the two counsellors of a handover (FE#2974). */
+  void deletedCounsellors(long handoverId, String requester, String previous) {
+    jdbc.update(
+        "UPDATE case_handover_request SET requester_consultant_id = NULL, previous_consultant_id ="
+            + " NULL, deleted_requester_id = ?, deleted_previous_consultant_id = ? WHERE id = ?",
+        requester,
+        previous,
+        handoverId);
   }
 
   @Override

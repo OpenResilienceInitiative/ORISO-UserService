@@ -1,8 +1,10 @@
 package de.caritas.cob.userservice.api.admin.service.agency;
 
+import de.caritas.cob.userservice.api.model.User;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
 import de.caritas.cob.userservice.api.port.out.UserAgencyRepository;
 import de.caritas.cob.userservice.api.port.out.UserRepository;
+import de.caritas.cob.userservice.api.tenant.TenantContext;
 import java.time.LocalDateTime;
 import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
@@ -25,6 +27,9 @@ import org.springframework.transaction.support.TransactionTemplate;
 @RequiredArgsConstructor
 public class AgencyAdviceSeekerUnlinker {
 
+  /** Accounts without a Träger belong to the first one. */
+  private static final Long LEGACY_TENANT = 1L;
+
   /** What happened to the advice seeker. */
   public sealed interface Outcome {}
 
@@ -42,7 +47,18 @@ public class AgencyAdviceSeekerUnlinker {
   private final @NonNull UserAgencyRepository userAgencyRepository;
   private final @NonNull PlatformTransactionManager transactionManager;
 
-  public Outcome unlink(String userId, Long agencyId, LocalDateTime now) {
+  /**
+   * An advice seeker may counsel with several Träger (ORISO-Frontend#3066). So whether they belong
+   * elsewhere too is always asked across all of them, and an account registered with another Träger
+   * than the Beratungsstelle's is never {@link OnlyHere}: it does not go with this one. What is
+   * taken from them stays within the owner's reach.
+   */
+  public Outcome unlink(String userId, Long agencyId, CentreOwner owner, LocalDateTime now) {
+    return owner.withinReach(() -> unlinkWithinReach(userId, agencyId, owner, now));
+  }
+
+  private Outcome unlinkWithinReach(
+      String userId, Long agencyId, CentreOwner owner, LocalDateTime now) {
     var transaction = new TransactionTemplate(transactionManager);
     transaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
     return transaction.execute(
@@ -51,14 +67,49 @@ public class AgencyAdviceSeekerUnlinker {
           if (user.isEmpty() || user.get().getDeleteDate() != null) {
             return new Gone();
           }
-          if (!sessionRepository.hasActiveSessionOutsideAgency(userId, agencyId)
-              && !userAgencyRepository.hasMembershipOutsideAgency(userId, agencyId)) {
+          boolean counselledHereByAnother = isCounselledHereByAnother(userId, agencyId, owner);
+          if (!isForeign(user.get(), owner.tenantId())
+              && !counselledHereByAnother
+              && !isLinkedOutside(userId, agencyId)) {
             return new OnlyHere();
           }
           int marked =
               sessionRepository.markSessionsOfUserInAgencyForDeletion(userId, agencyId, now);
-          userAgencyRepository.deleteMembershipsOfUserInAgency(userId, agencyId);
+          if (!counselledHereByAnother) {
+            userAgencyRepository.deleteMembershipsOfUserInAgency(userId, agencyId);
+          }
           return new Kept(marked);
         });
+  }
+
+  /**
+   * By a conversation, a membership or a group chat, whatever the Träger: somebody in the self-help
+   * group of another Beratungsstelle keeps the account, also within the same Träger
+   * (ORISO-Frontend#3066).
+   */
+  private boolean isLinkedOutside(String userId, Long agencyId) {
+    return TenantContext.supplyAcrossTenants(
+        () ->
+            sessionRepository.hasActiveSessionOutsideAgency(userId, agencyId)
+                || userAgencyRepository.hasMembershipOutsideAgency(userId, agencyId)
+                || userRepository.isInGroupChatOutsideAgency(userId, agencyId));
+  }
+
+  /**
+   * An unconfirmed Beratungsstelle that counsels the advice seeker for another Träger is that
+   * Träger's: neither the account nor the membership goes with it.
+   */
+  private boolean isCounselledHereByAnother(String userId, Long agencyId, CentreOwner owner) {
+    var onlyTenant = owner.onlyTenant();
+    return onlyTenant != null
+        && TenantContext.supplyAcrossTenants(
+            () ->
+                sessionRepository.hasActiveSessionInAgencyOfAnotherTenant(
+                    userId, agencyId, onlyTenant));
+  }
+
+  private static boolean isForeign(User user, Long centreTenant) {
+    var registeredWith = user.getTenantId() == null ? LEGACY_TENANT : user.getTenantId();
+    return centreTenant != null && !centreTenant.equals(registeredWith);
   }
 }

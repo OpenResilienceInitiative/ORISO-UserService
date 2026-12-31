@@ -38,6 +38,7 @@ import de.caritas.cob.userservice.api.config.auth.UserRole;
 import de.caritas.cob.userservice.api.exception.httpresponses.*;
 import de.caritas.cob.userservice.api.exception.httpresponses.ForbiddenException;
 import de.caritas.cob.userservice.api.facade.*;
+import de.caritas.cob.userservice.api.facade.DeleteCircleFacade;
 import de.caritas.cob.userservice.api.facade.assignsession.AssignEnquiryFacade;
 import de.caritas.cob.userservice.api.facade.assignsession.AssignSessionFacade;
 import de.caritas.cob.userservice.api.facade.sessionlist.SessionListFacade;
@@ -98,6 +99,7 @@ import de.caritas.cob.userservice.api.service.session.EnquiryOpenedService;
 import de.caritas.cob.userservice.api.service.session.SessionConsentService;
 import de.caritas.cob.userservice.api.service.session.SessionService;
 import de.caritas.cob.userservice.api.service.user.UserAccountService;
+import de.caritas.cob.userservice.api.tenant.ServingTenant;
 import de.caritas.cob.userservice.api.tenant.TenantContext;
 import de.caritas.cob.userservice.tenantservice.generated.web.model.RestrictedTenantDTO;
 import java.util.*;
@@ -134,6 +136,7 @@ import org.springframework.test.web.servlet.MockMvc;
   UserRegistrationControllerDelegate.class,
   UserConsultantControllerDelegate.class,
   UserSupportControllerDelegate.class,
+  ServingTenant.class,
   ApiResponseEntityExceptionHandler.class,
   EncodeUsernameJsonDeserializer.class,
   UrlDecodePasswordJsonDeserializer.class,
@@ -366,6 +369,7 @@ class UserControllerIT {
   @MockitoBean private InternalChatInvitationFacade internalChatInvitationFacade;
   @MockitoBean private ChatPermissionVerifier chatPermissionVerifier;
   @MockitoBean private StopChatFacade stopChatFacade;
+  @MockitoBean private DeleteCircleFacade deleteCircleFacade;
   @MockitoBean private GetChatMembersFacade getChatMembersFacade;
   @MockitoBean private CreateUserFacade createUserFacade;
 
@@ -455,6 +459,10 @@ class UserControllerIT {
   @MockitoBean
   @SuppressWarnings("unused")
   private DirectLinkControllerDelegate directLinkControllerDelegate;
+
+  @MockitoBean
+  @SuppressWarnings("unused")
+  private MediaAiConsentControllerDelegate mediaAiConsentControllerDelegate;
 
   @MockitoBean
   @SuppressWarnings("unused")

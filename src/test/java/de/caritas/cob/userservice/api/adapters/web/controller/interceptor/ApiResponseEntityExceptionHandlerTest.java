@@ -350,6 +350,31 @@ class ApiResponseEntityExceptionHandlerTest {
   }
 
   @Test
+  void validationLogsOnlyFieldNames() {
+    var error = mock(MethodArgumentNotValidException.class);
+    org.mockito.Mockito.when(error.getFieldErrors())
+        .thenReturn(
+            List.of(
+                new org.springframework.validation.FieldError(
+                    "restore", "otp", "private-code", false, null, null, "bad code")));
+    try (var logs =
+        de.caritas.cob.userservice.testutils.LogbackCaptor.forClass(
+            ApiResponseEntityExceptionHandler.class)) {
+      handler.handleMethodArgumentNotValid(
+          error, new HttpHeaders(), HttpStatus.BAD_REQUEST, request);
+      org.assertj.core.api.Assertions.assertThat(logs.events())
+          .singleElement()
+          .satisfies(
+              event -> {
+                org.assertj.core.api.Assertions.assertThat(event.getFormattedMessage())
+                    .contains("otp")
+                    .doesNotContain("private-code");
+                assertNull(event.getThrowableProxy());
+              });
+    }
+  }
+
+  @Test
   void handleMethodArgumentNotValid_returnsGivenStatus() {
     // Business reason: invalid method arguments should keep consistent HTTP 400 behavior.
     var response =

@@ -185,7 +185,8 @@ class ConsultingTypeCallPolicyHttpTest {
     var supervision = mock(SessionSupervisor.class);
     var session = session(ConversationType.AGENCY_COUNSELLING);
     when(supervision.getSession()).thenReturn(session);
-    when(supervisorRepository.findByMatrixRoomId(ROOM_ID)).thenReturn(Optional.of(supervision));
+    when(supervisorRepository.findFirstByMatrixRoomIdAndIsActiveTrueOrderByIdDesc(ROOM_ID))
+        .thenReturn(Optional.of(supervision));
     consultingTypeAllowsCalls(false);
 
     policy()

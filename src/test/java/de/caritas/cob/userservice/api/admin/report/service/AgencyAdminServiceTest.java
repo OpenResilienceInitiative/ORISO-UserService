@@ -14,8 +14,10 @@ import de.caritas.cob.userservice.agencyadminserivce.generated.web.AdminAgencyCo
 import de.caritas.cob.userservice.agencyadminserivce.generated.web.model.AgencyAdminFullResponseDTO;
 import de.caritas.cob.userservice.agencyadminserivce.generated.web.model.AgencyAdminResponseDTO;
 import de.caritas.cob.userservice.agencyadminserivce.generated.web.model.AgencyAdminSearchResultDTO;
+import de.caritas.cob.userservice.agencyadminserivce.generated.web.model.AgencyDeletionResultDTO;
 import de.caritas.cob.userservice.agencyadminserivce.generated.web.model.Sort;
 import de.caritas.cob.userservice.api.admin.service.agency.AgencyAdminService;
+import de.caritas.cob.userservice.api.admin.service.agency.AgencyDeletionIncompleteException;
 import de.caritas.cob.userservice.api.config.apiclient.AgencyAdminServiceApiControllerFactory;
 import de.caritas.cob.userservice.api.service.httpheader.SecurityHeaderSupplier;
 import de.caritas.cob.userservice.api.service.httpheader.TenantHeaderSupplier;
@@ -136,6 +138,31 @@ class AgencyAdminServiceTest {
     when(api.getApiClient()).thenReturn(new ApiClient());
     when(agencyAdminServiceApiControllerFactory.createControllerApi()).thenReturn(api);
     return api;
+  }
+
+  /** ORISO-UserService#2046 review: the answer was discarded and the agency counted as done. */
+  @Test
+  void markAgencyForDeletion_Should_fail_When_AgencyServiceDoesNotReportTheAgencyAsComplete() {
+    var api = api();
+    when(api.deleteAgency(7L))
+        .thenReturn(new AgencyDeletionResultDTO().complete(false))
+        .thenReturn(null);
+
+    for (int answer = 0; answer < 2; answer++) {
+      assertThrows(
+          AgencyDeletionIncompleteException.class,
+          () -> agencyAdminService.markAgencyForDeletion(7L));
+    }
+  }
+
+  @Test
+  void markAgencyForDeletion_Should_pass_When_AgencyServiceReportsTheAgencyAsComplete() {
+    var api = api();
+    when(api.deleteAgency(7L)).thenReturn(new AgencyDeletionResultDTO().complete(true));
+
+    agencyAdminService.markAgencyForDeletion(7L);
+
+    verify(api).deleteAgency(7L);
   }
 
   @Test
