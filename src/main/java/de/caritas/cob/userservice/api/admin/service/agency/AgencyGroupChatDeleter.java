@@ -48,13 +48,11 @@ public class AgencyGroupChatDeleter {
   }
 
   public Deleted deleteChatsOf(Long agencyId) {
-    var transaction = new TransactionTemplate(transactionManager);
-    transaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
     var failed = new ArrayList<Long>();
     int deleted = 0;
     for (Chat candidate : chatRepository.findByAgencyIds(Set.of(agencyId))) {
       try {
-        if (Boolean.TRUE.equals(transaction.execute(status -> delete(candidate)))) {
+        if (deleteChat(candidate)) {
           deleted++;
         }
       } catch (RuntimeException e) {
@@ -67,6 +65,23 @@ public class AgencyGroupChatDeleter {
       }
     }
     return new Deleted(deleted, failed);
+  }
+
+  /** The group chats left at the centres of a Träger, marked centres included. */
+  public List<Chat> findChatsOfTenant(Long tenantId) {
+    return chatRepository.findCentreChatsOfTenant(tenantId);
+  }
+
+  /**
+   * Deletes one group chat with its rooms.
+   *
+   * @return whether it was still there
+   * @throws RuntimeException when it could not be deleted; it is kept for the next call
+   */
+  public boolean deleteChat(Chat candidate) {
+    var transaction = new TransactionTemplate(transactionManager);
+    transaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+    return Boolean.TRUE.equals(transaction.execute(status -> delete(candidate)));
   }
 
   private boolean delete(Chat candidate) {

@@ -17,10 +17,13 @@ import de.caritas.cob.userservice.api.admin.service.admin.AdminScope;
 import de.caritas.cob.userservice.api.admin.service.admin.delete.DeleteAdminService;
 import de.caritas.cob.userservice.api.admin.service.agency.AgencyAdminService;
 import de.caritas.cob.userservice.api.admin.service.agency.AgencyDeletionIncompleteException;
+import de.caritas.cob.userservice.api.admin.service.agency.AgencyGroupChatDeleter;
 import de.caritas.cob.userservice.api.exception.httpresponses.BadRequestException;
 import de.caritas.cob.userservice.api.exception.httpresponses.ForbiddenException;
 import de.caritas.cob.userservice.api.model.Admin;
 import de.caritas.cob.userservice.api.model.Admin.AdminType;
+import de.caritas.cob.userservice.api.model.Chat;
+import de.caritas.cob.userservice.api.model.ChatAgency;
 import de.caritas.cob.userservice.api.model.Consultant;
 import de.caritas.cob.userservice.api.model.User;
 import de.caritas.cob.userservice.api.port.out.AdminRepository;
@@ -52,6 +55,7 @@ class TenantDeletionCascadeServiceTest {
   @Mock private AdminRepository adminRepository;
   @Mock private DeleteAdminService deleteAdminService;
   @Mock private AgencyAdminService agencyAdminService;
+  @Mock private AgencyGroupChatDeleter groupChatDeleter;
   @Mock private AdminScope adminScope;
 
   private TenantDeletionCascadeService service;
@@ -69,6 +73,7 @@ class TenantDeletionCascadeServiceTest {
             adminRepository,
             deleteAdminService,
             agencyAdminService,
+            groupChatDeleter,
             adminScope);
     lenient().when(adminScope.current()).thenReturn(new AdminScope.Platform());
   }
@@ -209,6 +214,48 @@ class TenantDeletionCascadeServiceTest {
         .containsExactly(
             org.assertj.core.groups.Tuple.tuple(
                 KindEnum.AGENCY, "7", "AgencyDeletionIncompleteException"));
+  }
+
+  /** CodeRabbit on #2046: the marked centre is not listed again, but its group chat is there. */
+  @Test
+  void cascade_Should_retryTheGroupChatsAnEarlierCallKept_When_noAgencyIsLeft() {
+    when(inviteRevocation.revokeForTenant(TENANT_ID)).thenReturn(new Revoked(0, 0));
+    when(agencyAdminService.findActiveAgencyIdsOfTenant(TENANT_ID)).thenReturn(List.of());
+    var kept = groupChat(31L, 7L);
+    var other = groupChat(32L, 8L);
+    when(groupChatDeleter.findChatsOfTenant(TENANT_ID)).thenReturn(List.of(kept, other));
+    when(groupChatDeleter.deleteChat(kept)).thenThrow(new IllegalStateException("Synapse down"));
+
+    var result = service.cascade(TENANT_ID);
+
+    verify(groupChatDeleter).deleteChat(other);
+    assertThat(result.getComplete()).isFalse();
+    assertThat(result.getFailures())
+        .extracting("kind", "id", "reason")
+        .containsExactly(
+            org.assertj.core.groups.Tuple.tuple(KindEnum.AGENCY, "7", "IllegalStateException"));
+  }
+
+  /** The centre's own cascade reported it in this call: once is enough. */
+  @Test
+  void cascade_Should_reportTheAgencyOnce_When_itsGroupChatStillCannotBeDeleted() {
+    when(inviteRevocation.revokeForTenant(TENANT_ID)).thenReturn(new Revoked(0, 0));
+    when(agencyAdminService.findActiveAgencyIdsOfTenant(TENANT_ID)).thenReturn(List.of(7L));
+    doThrow(new AgencyDeletionIncompleteException(7L))
+        .when(agencyAdminService)
+        .markAgencyForDeletion(7L);
+    var kept = groupChat(31L, 7L);
+    when(groupChatDeleter.findChatsOfTenant(TENANT_ID)).thenReturn(List.of(kept));
+    when(groupChatDeleter.deleteChat(kept)).thenThrow(new IllegalStateException("Synapse down"));
+
+    assertThat(service.cascade(TENANT_ID).getFailures()).hasSize(1);
+  }
+
+  private static Chat groupChat(Long id, Long agencyId) {
+    var chat = new Chat();
+    chat.setId(id);
+    chat.setChatAgencies(java.util.Set.of(new ChatAgency(agencyId, chat, agencyId)));
+    return chat;
   }
 
   /** A centre marked by an earlier call is not listed again; its conversations still go. */

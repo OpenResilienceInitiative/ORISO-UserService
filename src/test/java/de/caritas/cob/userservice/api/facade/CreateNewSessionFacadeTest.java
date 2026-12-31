@@ -17,6 +17,7 @@ import de.caritas.cob.userservice.api.adapters.web.dto.NewRegistrationResponseDt
 import de.caritas.cob.userservice.api.adapters.web.dto.UserDTO;
 import de.caritas.cob.userservice.api.exception.MissingConsultingTypeException;
 import de.caritas.cob.userservice.api.exception.httpresponses.BadRequestException;
+import de.caritas.cob.userservice.api.exception.httpresponses.InternalServerErrorException;
 import de.caritas.cob.userservice.api.facade.rollback.RollbackFacade;
 import de.caritas.cob.userservice.api.manager.consultingtype.ConsultingTypeManager;
 import de.caritas.cob.userservice.api.model.NewSessionValidationConstraint;
@@ -106,6 +107,62 @@ class CreateNewSessionFacadeTest {
     verify(createSessionFacade)
         .createUserSession(any(UserDTO.class), eq(user), eq(extended), anyList());
     verify(createSessionFacade, never()).createDirectUserSession(anyString(), any(), any(), any());
+  }
+
+  /** CodeRabbit on #2046: a session without its membership would block every further attempt. */
+  @Test
+  void initializeNewSession_Should_createNoSession_When_theMembershipCannotBeSaved() {
+    var userAgencyService = org.mockito.Mockito.mock(UserAgencyService.class);
+    when(userAgencyService.saveUserAgency(any()))
+        .thenThrow(new InternalServerErrorException("database"));
+
+    assertThatThrownBy(() -> requestAtGroupCentre(userAgencyService))
+        .isInstanceOf(InternalServerErrorException.class);
+
+    verify(createSessionFacade, never()).createUserSession(any(), any(), any(), anyList());
+  }
+
+  @Test
+  void initializeNewSession_Should_leaveNoNewMembership_When_theSessionIsRefused() {
+    var userAgencyService = org.mockito.Mockito.mock(UserAgencyService.class);
+    var refusal = new BadRequestException("refused");
+    when(createSessionFacade.createUserSession(any(), any(), any(), anyList())).thenThrow(refusal);
+    org.mockito.Mockito.doThrow(new InternalServerErrorException("database"))
+        .when(userAgencyService)
+        .deleteUserAgency(any());
+
+    // The reason of the refusal is what the caller has to see, whatever the clean-up does.
+    assertThatThrownBy(() -> requestAtGroupCentre(userAgencyService)).isSameAs(refusal);
+
+    var saved = ArgumentCaptor.forClass(UserAgency.class);
+    verify(userAgencyService).saveUserAgency(saved.capture());
+    verify(userAgencyService).deleteUserAgency(saved.getValue());
+  }
+
+  @Test
+  void initializeNewSession_Should_keepAnEarlierMembership_When_theSessionIsRefused() {
+    var userAgencyService = org.mockito.Mockito.mock(UserAgencyService.class);
+    when(userAgencyService.getUserAgenciesByUser(user))
+        .thenReturn(List.of(new UserAgency(user, AGENCY_ID)));
+    when(createSessionFacade.createUserSession(any(), any(), any(), anyList()))
+        .thenThrow(new BadRequestException("refused"));
+
+    assertThatThrownBy(() -> requestAtGroupCentre(userAgencyService))
+        .isInstanceOf(BadRequestException.class);
+
+    verify(userAgencyService, never()).deleteUserAgency(any());
+  }
+
+  private void requestAtGroupCentre(UserAgencyService userAgencyService) {
+    var facade =
+        new CreateNewSessionFacade(
+            consultingTypeManager,
+            new CreateUserChatRelationFacade(
+                userAgencyService,
+                org.mockito.Mockito.mock(RollbackFacade.class),
+                org.mockito.Mockito.mock(AuditingHandler.class)),
+            createSessionFacade);
+    facade.initializeNewSession(userDto(null), user, consultingTypeWithGroupChat(true));
   }
 
   @Test

@@ -8,10 +8,12 @@ import de.caritas.cob.userservice.api.admin.facade.ConsultantAdminFacade;
 import de.caritas.cob.userservice.api.admin.service.admin.AdminScope;
 import de.caritas.cob.userservice.api.admin.service.admin.delete.DeleteAdminService;
 import de.caritas.cob.userservice.api.admin.service.agency.AgencyAdminService;
+import de.caritas.cob.userservice.api.admin.service.agency.AgencyGroupChatDeleter;
 import de.caritas.cob.userservice.api.exception.httpresponses.BadRequestException;
 import de.caritas.cob.userservice.api.exception.httpresponses.ForbiddenException;
 import de.caritas.cob.userservice.api.model.Admin;
 import de.caritas.cob.userservice.api.model.Admin.AdminType;
+import de.caritas.cob.userservice.api.model.Chat;
 import de.caritas.cob.userservice.api.model.Consultant;
 import de.caritas.cob.userservice.api.model.User;
 import de.caritas.cob.userservice.api.port.out.AdminRepository;
@@ -36,12 +38,13 @@ import org.springframework.stereotype.Service;
  * <p>The order matters. Open invitations go first, so no account appears in the Träger while it is
  * emptied. Then each Beratungsstelle is deleted through AgencyService, which runs the
  * Beratungsstelle cascade (ORISO-Admin#1524): its enquiries are closed, its group chats stopped,
- * and the counsellors and advice seekers it alone held are marked. Whatever no Beratungsstelle
- * covered is marked after that: counsellors and advice seekers without one, then the agency and
- * Träger admins. An advice seeker whom another Träger still counsels keeps the account, which moves
- * there; only their conversations here go (ORISO-Frontend#3066). So do the conversations here of
- * people registered elsewhere that a Beratungsstelle cascade missed. Each other child goes through
- * the same path an admin uses to delete it one by one, so logins stop at once and the nightly jobs
+ * and the counsellors and advice seekers it alone held are marked. Group chats a Beratungsstelle
+ * could not delete are tried again. Whatever no Beratungsstelle covered is marked after that:
+ * counsellors and advice seekers without one, then the agency and Träger admins. An advice seeker
+ * whom another Träger still counsels, or has in a group chat, keeps the account, which moves there;
+ * only their conversations here go (ORISO-Frontend#3066). So do the conversations here of people
+ * registered elsewhere that a Beratungsstelle cascade missed. Each other child goes through the
+ * same path an admin uses to delete it one by one, so logins stop at once and the nightly jobs
  * remove the rest.
  *
  * <p>Not one transaction: every child is marked on its own, and a child that fails is reported and
@@ -65,6 +68,7 @@ public class TenantDeletionCascadeService {
   private final @NonNull AdminRepository adminRepository;
   private final @NonNull DeleteAdminService deleteAdminService;
   private final @NonNull AgencyAdminService agencyAdminService;
+  private final @NonNull AgencyGroupChatDeleter groupChatDeleter;
   private final @NonNull AdminScope adminScope;
 
   /**
@@ -94,6 +98,7 @@ public class TenantDeletionCascadeService {
             String::valueOf,
             id -> agencyAdminService.markAgencyForDeletion(Long.valueOf(id)),
             failures));
+    deleteLeftGroupChats(tenantId, failures);
 
     result.consultants(
         markEach(
@@ -117,9 +122,8 @@ public class TenantDeletionCascadeService {
             },
             failures);
     result.adviceSeekers(handled - kept.get());
-    // The Beratungsstelle cascade marks these, but it may have failed, and a Beratungsstelle that
-    // is
-    // marked already is not asked again.
+    // The Beratungsstelle cascade marks these, but it may have failed, and a marked
+    // Beratungsstelle is not asked again.
     markEach(
         KindEnum.ADVICE_SEEKER,
         () -> adviceSeekerTenantMove.findRegisteredElsewhereWithSessionsAt(tenantId),
@@ -148,6 +152,42 @@ public class TenantDeletionCascadeService {
           failures.size());
     }
     return result.failures(failures).complete(failures.isEmpty());
+  }
+
+  /**
+   * A Beratungsstelle that is marked already is not asked again, so the group chats its cascade
+   * could not delete, e.g. because a Matrix room stayed open, are tried here. One that still fails
+   * is reported as its Beratungsstelle not being done.
+   */
+  private void deleteLeftGroupChats(Long tenantId, List<TenantDeletionFailureDTO> failures) {
+    List<Chat> left;
+    try {
+      left = groupChatDeleter.findChatsOfTenant(tenantId);
+    } catch (RuntimeException e) {
+      failures.add(failure(KindEnum.AGENCY, null, e));
+      return;
+    }
+    for (Chat chat : left) {
+      try {
+        groupChatDeleter.deleteChat(chat);
+      } catch (RuntimeException e) {
+        log.warn(
+            "Could not delete group chat {} of Träger {}: {}",
+            chat.getId(),
+            tenantId,
+            e.getClass().getSimpleName());
+        chat.getChatAgencies().stream()
+            .map(centre -> String.valueOf(centre.getAgencyId()))
+            .filter(id -> failures.stream().noneMatch(known -> isAgency(known, id)))
+            .distinct()
+            .toList()
+            .forEach(id -> failures.add(failure(KindEnum.AGENCY, id, e)));
+      }
+    }
+  }
+
+  private static boolean isAgency(TenantDeletionFailureDTO failure, String id) {
+    return failure.getKind() == KindEnum.AGENCY && id.equals(failure.getId());
   }
 
   private long revokeInvites(Long tenantId, List<TenantDeletionFailureDTO> failures) {

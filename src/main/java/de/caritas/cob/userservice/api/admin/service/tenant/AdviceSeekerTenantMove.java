@@ -27,8 +27,9 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 /**
  * Keeps the account of an advice seeker whose Träger is deleted while another Träger still counsels
- * them (ORISO-Frontend#3066). Only their conversations with the deleted Träger go; the account and
- * everything at the other Träger stay, so the account has to be registered there from now on.
+ * them or has them in a group chat (ORISO-Frontend#3066). Only their conversations with the deleted
+ * Träger go; the account and everything at the other Träger stay, so the account has to be
+ * registered there from now on.
  */
 @Slf4j
 @Service
@@ -47,10 +48,10 @@ public class AdviceSeekerTenantMove {
 
   /**
    * Moves the account to the Träger of the advice seeker's newest remaining conversation elsewhere,
-   * or of a centre elsewhere they belong to, and marks their conversations with {@code leaving} for
-   * deletion.
+   * or of a centre elsewhere they belong to, or of a group chat elsewhere, and marks their
+   * conversations with {@code leaving} for deletion.
    *
-   * @return whether the account stays; false when nobody else counsels them, so it goes with the
+   * @return whether the account stays; false when they have nothing elsewhere, so it goes with the
    *     Träger, and nothing was changed
    */
   public boolean moveAwayFrom(String userId, long leaving) {
@@ -96,9 +97,8 @@ public class AdviceSeekerTenantMove {
                             .findTenantsCounsellingElsewhere(userId, leaving, Limit.of(1))
                             .stream()
                             .findFirst()
-                            .or(
-                                () ->
-                                    tenantOfAMembershipElsewhere(userId, leaving, tenantByCentre));
+                            .or(() -> tenantOfAMembershipElsewhere(userId, leaving, tenantByCentre))
+                            .or(() -> tenantOfAGroupElsewhere(userId, leaving));
                     if (target.isEmpty()) {
                       return false;
                     }
@@ -158,6 +158,15 @@ public class AdviceSeekerTenantMove {
         .map(tenantByCentre::get)
         .filter(tenant -> tenant > 0 && tenant != leaving)
         .min(Long::compare);
+  }
+
+  /**
+   * Joining a self-help group by its invite link leaves only the participation: no conversation and
+   * no membership in a centre.
+   */
+  private Optional<Long> tenantOfAGroupElsewhere(String userId, long leaving) {
+    return userRepository.findTenantsOfGroupChatsElsewhere(userId, leaving, Limit.of(1)).stream()
+        .findFirst();
   }
 
   private List<Long> centresOf(String userId) {

@@ -8,6 +8,7 @@ import de.caritas.cob.userservice.api.tenant.TenantContext;
 import java.time.LocalDateTime;
 import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
+import org.springframework.data.domain.Limit;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
@@ -70,7 +71,8 @@ public class AgencyAdviceSeekerUnlinker {
           boolean counselledHereByAnother = isCounselledHereByAnother(userId, agencyId, owner);
           if (!isForeign(user.get(), owner.tenantId())
               && !counselledHereByAnother
-              && !isLinkedOutside(userId, agencyId)) {
+              && !isLinkedOutside(userId, agencyId)
+              && !isInAGroupOfAnother(userId, owner.tenantId())) {
             return new OnlyHere();
           }
           int marked =
@@ -87,6 +89,16 @@ public class AgencyAdviceSeekerUnlinker {
         () ->
             sessionRepository.hasActiveSessionOutsideAgency(userId, agencyId)
                 || userAgencyRepository.hasMembershipOutsideAgency(userId, agencyId));
+  }
+
+  /** A group chat of another Träger keeps the account; it needs no centre or conversation there. */
+  private boolean isInAGroupOfAnother(String userId, Long centreTenant) {
+    return centreTenant != null
+        && TenantContext.supplyAcrossTenants(
+            () ->
+                !userRepository
+                    .findTenantsOfGroupChatsElsewhere(userId, centreTenant, Limit.of(1))
+                    .isEmpty());
   }
 
   /**
