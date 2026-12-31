@@ -158,7 +158,8 @@ public class TenantDeletionCascadeService {
    * A Beratungsstelle that is marked already is not asked again, so the group chats its cascade
    * could not delete, e.g. because a Matrix room stayed open, are tried here. One that still fails
    * is reported as its Beratungsstelle not being done, and so is one that also belongs to a centre
-   * of another Träger: it is not destroyed.
+   * of another Träger: it is not destroyed. A group chat whose centre is purged already is reported
+   * too.
    */
   private void deleteLeftGroupChats(Long tenantId, List<TenantDeletionFailureDTO> failures) {
     AgencyGroupChatDeleter.TenantChats left;
@@ -168,6 +169,11 @@ public class TenantDeletionCascadeService {
       failures.add(failure(KindEnum.AGENCY, null, e));
       return;
     }
+    var unknown = new IllegalStateException("A group chat is at a centre nobody knows");
+    left.unknownCentres().stream()
+        .map(String::valueOf)
+        .filter(id -> failures.stream().noneMatch(known -> isAgency(known, id)))
+        .forEach(id -> failures.add(failure(KindEnum.AGENCY, id, unknown)));
     for (Chat chat : left.chats()) {
       try {
         groupChatDeleter.deleteChat(chat, left.centres());

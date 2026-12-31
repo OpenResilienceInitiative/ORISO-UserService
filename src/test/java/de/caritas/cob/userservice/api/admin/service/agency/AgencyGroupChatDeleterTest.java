@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.lenient;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
@@ -17,6 +18,7 @@ import de.caritas.cob.userservice.api.model.Consultant;
 import de.caritas.cob.userservice.api.port.out.ChatAgencyRepository;
 import de.caritas.cob.userservice.api.port.out.ChatAgencyRow;
 import de.caritas.cob.userservice.api.port.out.ChatRepository;
+import de.caritas.cob.userservice.api.port.out.SessionRepository;
 import de.caritas.cob.userservice.api.service.ChatService;
 import de.caritas.cob.userservice.api.service.agency.AgencyService;
 import de.caritas.cob.userservice.api.service.chat.GroupChatMatrixCleanupService;
@@ -67,7 +69,29 @@ class AgencyGroupChatDeleterTest {
             chatService,
             roomHistory,
             matrixCleanup,
-            transactionManager);
+            transactionManager,
+            mock(SessionRepository.class));
+  }
+
+  /**
+   * After a partly failed Träger deletion the centre may be purged: whose it was must not be lost.
+   */
+  @Test
+  void findChatsOfTenant_Should_nameTheCentresNobodyKnows_ofItsOwnersGroups() {
+    var orphan = chat(1L, true, false);
+    orphan.getChatOwner().setTenantId(5L);
+    var elsewhere = chat(2L, true, false);
+    elsewhere.getChatOwner().setTenantId(6L);
+    when(chatRepository.findCentresWithGroupChats()).thenReturn(List.of(7L, 8L));
+    when(agencies.getAgenciesWithoutCaching(any())).thenReturn(List.of());
+    when(chatRepository.findByAgencyIds(Set.of(7L, 8L))).thenReturn(List.of(orphan, elsewhere));
+    when(chatAgencyRepository.findAgencyIdsByChatIds(List.of(1L)))
+        .thenReturn(List.of(new ChatAgencyRow(1L, 7L)));
+
+    var left = deleter.findChatsOfTenant(5L);
+
+    assertThat(left.chats()).isEmpty();
+    assertThat(left.unknownCentres()).containsExactly(7L);
   }
 
   @Test

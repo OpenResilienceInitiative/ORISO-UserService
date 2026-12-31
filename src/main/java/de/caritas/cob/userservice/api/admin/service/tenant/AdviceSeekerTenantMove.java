@@ -52,6 +52,8 @@ public class AdviceSeekerTenantMove {
    *
    * @return whether the account stays; false when they have nothing elsewhere, so it goes with the
    *     Träger, and nothing was changed
+   * @throws IllegalStateException when nothing elsewhere is found but AgencyService did not return
+   *     one of their centres: whether they have something elsewhere is not known
    */
   public boolean moveAwayFrom(String userId, long leaving) {
     return TenantContext.supplyAcrossTenants(() -> move(userId, leaving));
@@ -107,6 +109,7 @@ public class AdviceSeekerTenantMove {
                             .or(() -> tenantOfAMembershipElsewhere(userId, leaving, tenantByCentre))
                             .or(() -> tenantOfAGroupElsewhere(userId, leaving, tenantByCentre));
                     if (target.isEmpty()) {
+                      requireEveryCentreKnown(userId, tenantByCentre);
                       return false;
                     }
                     register(user, leaving, target.get(), identitySwitched);
@@ -166,6 +169,22 @@ public class AdviceSeekerTenantMove {
                     : tenantOf(group.agencyId(), tenantByCentre))
         .filter(tenant -> tenant > 0 && tenant != leaving)
         .findFirst();
+  }
+
+  /**
+   * A 404 from AgencyService reads as no centre at all. The account must not be left to the
+   * deletion on the strength of an answer that says nothing.
+   */
+  private void requireEveryCentreKnown(String userId, Map<Long, Long> tenantByCentre) {
+    var groupCentres =
+        userRepository.findCentresOfGroupChatsOf(userId).stream()
+            .map(GroupChatCentre::agencyId)
+            .filter(Objects::nonNull);
+    if (Stream.concat(centresOf(userId).stream(), groupCentres)
+        .anyMatch(id -> CentreTenants.UNKNOWN.equals(tenantOf(id, tenantByCentre)))) {
+      throw new IllegalStateException(
+          "AgencyService did not return a centre of the advice seeker; nothing is decided");
+    }
   }
 
   private static Long tenantOf(Long centre, Map<Long, Long> tenantByCentre) {

@@ -18,6 +18,7 @@ import de.caritas.cob.userservice.api.adapters.web.mapping.ConsultantTopicsByAge
 import de.caritas.cob.userservice.api.admin.service.asker.GroupChatSystemAccounts;
 import de.caritas.cob.userservice.api.admin.service.consultant.create.CreateConsultantSaga;
 import de.caritas.cob.userservice.api.admin.service.consultant.delete.ConsultantPreDeletionService;
+import de.caritas.cob.userservice.api.admin.service.consultant.delete.GroupsAtOtherCentres;
 import de.caritas.cob.userservice.api.admin.service.consultant.delete.StaffCircleService;
 import de.caritas.cob.userservice.api.admin.service.consultant.delete.StaffCircleService.CircleDecision;
 import de.caritas.cob.userservice.api.admin.service.consultant.delete.StaffCircleService.Outcome;
@@ -92,6 +93,7 @@ public class ConsultantAdminService {
   private final @NonNull DeletionAuditService deletionAuditService;
 
   private final @NonNull StaffCircleService staffCircleService;
+  private final @NonNull GroupsAtOtherCentres groupsAtOtherCentres;
   private final @NonNull TeamDiscussionRoomCleanupService roomCleanupService;
 
   private final @NonNull ConsultantTopicRepository consultantTopicRepository;
@@ -421,6 +423,11 @@ public class ConsultantAdminService {
         session -> {
           // The case of a members-only chat lives with the chat: it goes to a remaining
           // participant, or is retired, never deleted under a chat that still exists.
+          // A group chat at another Träger's centre is handed over when the account goes; its
+          // technical session goes along.
+          if (groupsAtOtherCentres.keepsTechnicalSession(session, consultant)) {
+            return;
+          }
           if (membersOnlyChatAccess.concerns(session)
               && membersOnlyRevocation.keepCaseOnDeletionOf(session, consultant)) {
             return;

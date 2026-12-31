@@ -26,6 +26,11 @@ public class GuestAccountRetention {
   public boolean accountGoes(
       String userId, Collection<Session> conversations, LiveChatSchedule schedule) {
     return LiveChatRetention.areAllOverdueGuestChats(conversations, schedule)
-        && !users.takesPartInGroupChat(userId);
+        && !keepsAccount(userId);
+  }
+
+  /** Whether something besides live chats keeps the account: a group chat. */
+  public boolean keepsAccount(String userId) {
+    return users.takesPartInGroupChat(userId);
   }
 }

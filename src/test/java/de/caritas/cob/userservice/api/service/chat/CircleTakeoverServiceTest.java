@@ -125,6 +125,24 @@ class CircleTakeoverServiceTest {
     verify(dpa).requireAuthorizedEnrolments(circle, List.of(NEW_MXID));
   }
 
+  /** The AVV is checked against the Träger whose circle it becomes (ORISO-Frontend#3066). */
+  @Test
+  void acrossTraeger_theAvvCheckSeesTheNewOwnersCircle() {
+    newOwner.setTenantId(4L);
+    var ownerAtTheCheck = new java.util.concurrent.atomic.AtomicReference<Consultant>();
+    org.mockito.Mockito.doAnswer(
+            call -> {
+              ownerAtTheCheck.set(call.<Chat>getArgument(0).getChatOwner());
+              return null;
+            })
+        .when(dpa)
+        .requireAuthorizedEnrolments(circle, List.of(NEW_MXID));
+
+    service.takeOver(7L, leaving, "new");
+
+    assertThat(ownerAtTheCheck.get()).isSameAs(newOwner);
+  }
+
   /** Matrix does not roll back: what the member held before is written down before it is raised. */
   @Test
   void theLevelAMemberHeldBefore_isJournaledBeforeItIsRaised() {

@@ -55,8 +55,15 @@ public class DeleteChatActionTest {
 
   @Mock private de.caritas.cob.userservice.api.service.ChatService chatService;
 
+  @Mock
+  private de.caritas.cob.userservice.api.admin.service.consultant.delete.GroupsAtOtherCentres
+      groupsAtOtherCentres;
+
   @BeforeEach
   public void setup() {
+    lenient()
+        .when(groupsAtOtherCentres.handOverOrKeep(any(), any(), any(), any()))
+        .thenAnswer(call -> call.getArgument(0));
     lenient().when(matrixSynapseService.purgeRoom(anyString())).thenReturn(true);
   }
 
@@ -71,6 +78,22 @@ public class DeleteChatActionTest {
     assertThat(workflowErrors, hasSize(0));
     verify(this.chatRepository, times(1)).findByChatOwner(any());
     verifyNoInteractions(this.matrixSynapseService);
+  }
+
+  @Test
+  public void execute_Should_touchOnlyTheChatsThatGoWithTheAccount() {
+    var chats = new EasyRandom().objects(Chat.class, 2).collect(Collectors.toList());
+    when(this.chatRepository.findByChatOwner(any())).thenReturn(chats);
+    when(groupsAtOtherCentres.handOverOrKeep(any(), any(), any(), any()))
+        .thenReturn(List.of(chats.get(1)));
+    var workflowDTO = new ConsultantDeletionWorkflowDTO(new Consultant(), new ArrayList<>());
+
+    this.deleteChatAction.execute(workflowDTO);
+
+    verify(participationHistory, never()).deleteSeries(chats.get(0));
+    verify(matrixSynapseService, never()).purgeRoom(chats.get(0).getMatrixRoomId());
+    verify(chatService, never()).deleteChatRecords(chats.get(0));
+    verify(chatService).deleteChatRecords(chats.get(1));
   }
 
   @Test

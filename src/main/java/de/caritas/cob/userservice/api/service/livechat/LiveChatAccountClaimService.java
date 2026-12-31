@@ -16,6 +16,7 @@ import de.caritas.cob.userservice.api.service.session.LiveChatRetention;
 import java.time.LocalDateTime;
 import java.util.Collection;
 import java.util.EnumSet;
+import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
@@ -293,24 +294,52 @@ public class LiveChatAccountClaimService {
    * identity deletion starts. Waiting and accepting must respect the claim even when the later
    * deletion transaction rolls back.
    */
+  /** The claim on the account of a guest who went silent in the queue; see {@link #expired}. */
   @Transactional(propagation = Propagation.REQUIRES_NEW)
   public boolean claimExpiredQueueCleanup(String userId, LocalDateTime holdCutoff) {
     return claimCleanup(
             userId,
-            user -> {
-              var entries = sessions.findByUserForUpdate(user);
-              return !entries.isEmpty()
-                  && entries.stream()
-                      .allMatch(
-                          session ->
-                              session.getStatus() == SessionStatus.NEW
-                                  && session.getRegistrationType() == RegistrationType.ANONYMOUS
-                                  && session.getConsultant() == null
-                                  && session.getUpdateDate() != null
-                                  && session.getUpdateDate().isBefore(holdCutoff));
-            },
+            user ->
+                expired(sessions.findByUserForUpdate(user), holdCutoff)
+                    && !guestAccounts.keepsAccount(userId),
             false)
         .isPresent();
+  }
+
+  /**
+   * For a guest who went silent in the queue but keeps the account for a group chat
+   * (ORISO-Frontend#3066): marks only the waiting chats for deletion, under the same locks.
+   *
+   * @return the ids of the chats marked now or before
+   */
+  @Transactional(propagation = Propagation.REQUIRES_NEW)
+  public List<Long> claimExpiredQueueChatsOfKeptAccount(String userId, LocalDateTime holdCutoff) {
+    inactivity.lockIfPresent(userId);
+    var user = users.findByUserIdForUpdate(userId).orElse(null);
+    if (user == null || records.findForUpdate(userId).isPresent()) return List.of();
+    var entries = sessions.findByUserForUpdate(user);
+    if (!expired(entries, holdCutoff) || !guestAccounts.keepsAccount(userId)) return List.of();
+    entries.stream()
+        .filter(session -> session.getDeleteDate() == null)
+        .forEach(
+            session -> {
+              session.setDeleteDate(CustomLocalDateTime.nowInUtc());
+              sessions.save(session);
+            });
+    return entries.stream().map(Session::getId).toList();
+  }
+
+  /** Whether every conversation is a queue entry nobody took and nobody came back to. */
+  private static boolean expired(Collection<Session> entries, LocalDateTime holdCutoff) {
+    return !entries.isEmpty()
+        && entries.stream()
+            .allMatch(
+                session ->
+                    session.getStatus() == SessionStatus.NEW
+                        && session.getRegistrationType() == RegistrationType.ANONYMOUS
+                        && session.getConsultant() == null
+                        && session.getUpdateDate() != null
+                        && session.getUpdateDate().isBefore(holdCutoff));
   }
 
   public boolean hasCleanupStarted(String userId) {

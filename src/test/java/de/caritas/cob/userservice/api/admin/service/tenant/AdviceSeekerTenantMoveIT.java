@@ -243,6 +243,23 @@ class AdviceSeekerTenantMoveIT {
     order.verifyNoMoreInteractions();
   }
 
+  /** AgencyService answers 404, so nothing is known about the centre: not "nothing elsewhere". */
+  @Test
+  void aCentreAgencyServiceDoesNotReturnIsAFailure_notNothingElsewhere() {
+    var anna = adviceSeeker();
+    var here = session(anna, DELETED, LONG_AGO);
+    belongTo(anna, 990_721L);
+    when(agencies.getAgenciesWithoutCaching(List.of(990_721L))).thenReturn(List.of());
+
+    assertThatThrownBy(() -> move.moveAwayFrom(anna, DELETED))
+        .isInstanceOf(IllegalStateException.class);
+
+    assertThat(tenantOf(anna)).isEqualTo(DELETED);
+    assertThat(users.findById(anna).orElseThrow().getDeleteDate()).isNull();
+    assertThat(isMarked(here)).isFalse();
+    verify(identity, never()).updateTenant(anyString(), anyLong());
+  }
+
   @Test
   void aConversationWithoutATraegerCountsForTraegerOne() {
     var anna = adviceSeeker();

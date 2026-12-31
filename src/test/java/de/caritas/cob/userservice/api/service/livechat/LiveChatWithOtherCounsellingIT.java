@@ -101,6 +101,7 @@ class LiveChatWithOtherCounsellingIT {
   @Autowired private SessionRepository sessions;
   @Autowired private ConsultantRepository consultants;
   @Autowired private LiveChatAccountClaimRepository claims;
+  @Autowired private LiveChatAccountClaimService claimService;
   @Autowired private JdbcTemplate jdbc;
 
   @MockitoBean private IdentityDeactivator identity;
@@ -255,6 +256,23 @@ class LiveChatWithOtherCounsellingIT {
     verify(accountDeletion, never()).deleteUser(any());
     verify(chatDeletion).purgeMarkedSession(argThat(chat -> chat.getId().equals(ended)));
     assertThat(isMarked(ended)).isTrue();
+    assertThat(claims.existsById(guest)).isFalse();
+    assertThat(users.takesPartInGroupChat(guest)).isTrue();
+  }
+
+  @Test
+  void aGuestInAGroupChatLosesOnlyTheExpiredWaitingChat() {
+    var guest = adviceSeeker(HERE);
+    var waiting = session(guest, HERE, RegistrationType.ANONYMOUS, true);
+    jdbc.update("UPDATE session SET consultant_id = NULL WHERE id = ?", waiting);
+    change(waiting, SessionStatus.NEW, LONG_AGO);
+    joinGroupChat(guest);
+
+    assertThat(claimService.claimExpiredQueueCleanup(guest, LocalDateTime.now())).isFalse();
+    assertThat(claimService.claimExpiredQueueChatsOfKeptAccount(guest, LocalDateTime.now()))
+        .containsExactly(waiting);
+
+    assertThat(isMarked(waiting)).isTrue();
     assertThat(claims.existsById(guest)).isFalse();
     assertThat(users.takesPartInGroupChat(guest)).isTrue();
   }

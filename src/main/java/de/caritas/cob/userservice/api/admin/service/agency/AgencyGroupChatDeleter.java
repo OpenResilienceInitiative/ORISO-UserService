@@ -4,6 +4,7 @@ import de.caritas.cob.userservice.api.model.Chat;
 import de.caritas.cob.userservice.api.port.out.ChatAgencyRepository;
 import de.caritas.cob.userservice.api.port.out.ChatAgencyRow;
 import de.caritas.cob.userservice.api.port.out.ChatRepository;
+import de.caritas.cob.userservice.api.port.out.SessionRepository;
 import de.caritas.cob.userservice.api.service.ChatService;
 import de.caritas.cob.userservice.api.service.chat.GroupChatMatrixCleanupService;
 import de.caritas.cob.userservice.api.service.matrixgroup.ChatMatrixRoomHistory;
@@ -49,8 +50,11 @@ public class AgencyGroupChatDeleter {
   /** How many chats were deleted, and the ids of those that could not be. */
   public record Deleted(int count, List<Long> failedChatIds) {}
 
-  /** The group chats at the centres of a Träger, and those centres. */
-  public record TenantChats(List<Chat> chats, Set<Long> centres) {}
+  /**
+   * The group chats at the centres of a Träger, and those centres. {@code unknownCentres} are
+   * centres of group chats of this Träger's people that AgencyService does not return.
+   */
+  public record TenantChats(List<Chat> chats, Set<Long> centres, Set<Long> unknownCentres) {}
 
   private final @NonNull ChatRepository chatRepository;
   private final @NonNull ChatAgencyRepository chatAgencyRepository;
@@ -59,6 +63,7 @@ public class AgencyGroupChatDeleter {
   private final @NonNull ChatMatrixRoomHistory roomHistory;
   private final @NonNull GroupChatMatrixCleanupService matrixCleanup;
   private final @NonNull PlatformTransactionManager transactionManager;
+  private final @NonNull SessionRepository sessionRepository;
 
   /** The group chats that go with the Beratungsstelle: those with another centre do not. */
   public long countChatsOf(Long agencyId) {
@@ -93,15 +98,44 @@ public class AgencyGroupChatDeleter {
     return new Deleted(deleted, failed);
   }
 
-  /** The group chats left at the centres of a Träger, marked centres included. */
+  /**
+   * The group chats left at the centres of a Träger, marked centres included. A centre that is
+   * already purged has no Träger any more: its chats count for the Träger of their owner or of the
+   * session next to them, so that they are reported and not passed over.
+   */
   public TenantChats findChatsOfTenant(Long tenantId) {
-    var centres =
-        centreTenants.of(chatRepository.findCentresWithGroupChats()).entrySet().stream()
-            .filter(centre -> tenantId.equals(centre.getValue()))
-            .map(Map.Entry::getKey)
-            .collect(Collectors.toSet());
+    var tenantByCentre = centreTenants.of(chatRepository.findCentresWithGroupChats());
+    var centres = centresOfTenant(tenantByCentre, tenantId);
+    var unknown = centresOfTenant(tenantByCentre, CentreTenants.UNKNOWN);
+    var orphaned =
+        unknown.isEmpty()
+            ? Set.<Long>of()
+            : centresOf(
+                    chatRepository.findByAgencyIds(unknown).stream()
+                        .filter(chat -> isOfTenant(chat, tenantId))
+                        .toList())
+                .stream()
+                .map(ChatAgencyRow::agencyId)
+                .filter(unknown::contains)
+                .collect(Collectors.toSet());
     return new TenantChats(
-        centres.isEmpty() ? List.of() : chatRepository.findByAgencyIds(centres), centres);
+        centres.isEmpty() ? List.of() : chatRepository.findByAgencyIds(centres), centres, orphaned);
+  }
+
+  private static Set<Long> centresOfTenant(Map<Long, Long> tenantByCentre, Long tenantId) {
+    return tenantByCentre.entrySet().stream()
+        .filter(centre -> tenantId.equals(centre.getValue()))
+        .map(Map.Entry::getKey)
+        .collect(Collectors.toSet());
+  }
+
+  private boolean isOfTenant(Chat chat, Long tenantId) {
+    return tenantId.equals(chat.getChatOwner().getTenantId())
+        || StringUtils.isNotBlank(chat.getMatrixRoomId())
+            && sessionRepository
+                .findByMatrixRoomId(chat.getMatrixRoomId())
+                .filter(session -> tenantId.equals(session.getTenantId()))
+                .isPresent();
   }
 
   /**
