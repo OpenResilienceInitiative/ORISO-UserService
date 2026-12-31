@@ -5,6 +5,7 @@ import de.caritas.cob.userservice.api.model.User;
 import de.caritas.cob.userservice.api.port.out.AdminRepository;
 import de.caritas.cob.userservice.api.port.out.ConsultantRepository;
 import de.caritas.cob.userservice.api.port.out.IdentityClientConfig;
+import de.caritas.cob.userservice.api.port.out.SessionRepository;
 import de.caritas.cob.userservice.api.port.out.UserRepository;
 import de.caritas.cob.userservice.api.service.tenant.TenantDeletionFinishClient;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionAuditOutcome;
@@ -24,6 +25,7 @@ import org.springframework.stereotype.Service;
  *
  * <ol>
  *   <li>while any counsellor, advice seeker or admin of it is left, marked or not, it waits;
+ *   <li>while somebody registered elsewhere has an unmarked conversation there, it waits;
  *   <li>then it marks the Träger's technical group-chat users, which back its group chats and so go
  *       only now, and waits for the account deletion to remove them;
  *   <li>once nothing is left, TenantService removes the Träger and the deletion log records it.
@@ -40,6 +42,7 @@ public class TenantDeletionFinisher {
   /** Where a Träger in deletion stands after this run. */
   public enum Step {
     WAITING_FOR_ACCOUNTS,
+    WAITING_FOR_CONVERSATIONS,
     MARKED_TECHNICAL_USERS,
     WAITING_FOR_TECHNICAL_USERS,
     REMOVED,
@@ -52,6 +55,7 @@ public class TenantDeletionFinisher {
   private final @NonNull ConsultantRepository consultantRepository;
   private final @NonNull UserRepository userRepository;
   private final @NonNull AdminRepository adminRepository;
+  private final @NonNull SessionRepository sessionRepository;
   private final @NonNull DeletionLifecycleService deletionLifecycleService;
   private final @NonNull DeletionAuditService deletionAuditService;
   private final @NonNull IdentityClientConfig identity;
@@ -106,6 +110,10 @@ public class TenantDeletionFinisher {
             + adminRepository.countByTenantIdAndType(tenantId, AdminType.TENANT);
     if (accounts > 0) {
       return Step.WAITING_FOR_ACCOUNTS;
+    }
+    if (!sessionRepository.findUserIdsRegisteredElsewhereWithSessionsInTenant(tenantId).isEmpty()) {
+      log.warn("Träger {} keeps unmarked conversations until an admin deletes it again", tenantId);
+      return Step.WAITING_FOR_CONVERSATIONS;
     }
     List<User> technical = userRepository.findTechnicalUsersOfTenant(tenantId);
     var unmarked = technical.stream().filter(user -> user.getDeleteDate() == null).toList();

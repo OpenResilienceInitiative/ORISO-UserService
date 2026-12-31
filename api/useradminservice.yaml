@@ -462,10 +462,11 @@ paths:
         administrator only]
       description: >-
         Called by TenantService when the platform administrator deletes a Träger (ORISO-Admin#1525),
-        and again by its nightly run while the Träger waits for its final deletion. Revokes the
+        and again only when they delete it again; nothing repeats it automatically. Revokes the
         open invitations, deletes each Beratungsstelle through AgencyService (which runs the
         Beratungsstelle cascade, ORISO-Admin#1524), then marks the counsellors and advice seekers no
-        Beratungsstelle covered (their logins stop at once) and deletes the Beratungsstelle and
+        Beratungsstelle covered (their logins stop at once), marks the remaining sessions here of
+        advice seekers registered with another Träger, and deletes the Beratungsstelle and
         Träger admins. The counts in the answer are what this call handled directly, not what the
         Beratungsstelle cascades did. The nightly jobs then remove them for real. Every step skips what is already
         marked, so the call can be repeated; a child that could not be marked is listed with the

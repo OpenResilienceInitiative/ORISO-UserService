@@ -14,6 +14,7 @@ import de.caritas.cob.userservice.api.model.User;
 import de.caritas.cob.userservice.api.port.out.AdminRepository;
 import de.caritas.cob.userservice.api.port.out.ConsultantRepository;
 import de.caritas.cob.userservice.api.port.out.IdentityClientConfig;
+import de.caritas.cob.userservice.api.port.out.SessionRepository;
 import de.caritas.cob.userservice.api.port.out.UserRepository;
 import de.caritas.cob.userservice.api.service.tenant.TenantDeletionFinishClient;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionAuditOutcome;
@@ -41,6 +42,7 @@ class TenantDeletionFinisherTest {
   @Mock private ConsultantRepository consultantRepository;
   @Mock private UserRepository userRepository;
   @Mock private AdminRepository adminRepository;
+  @Mock private SessionRepository sessionRepository;
   @Mock private DeletionLifecycleService deletionLifecycleService;
   @Mock private DeletionAuditService deletionAuditService;
   @Mock private IdentityClientConfig identity;
@@ -70,6 +72,18 @@ class TenantDeletionFinisherTest {
 
     assertThat(finisher.finishMarkedTenants())
         .containsExactly(new Outcome(TRAEGER, Step.WAITING_FOR_ACCOUNTS));
+    verify(tenantService, never()).removeTenant(anyLong());
+  }
+
+  /** ORISO-UserService#2046: the Träger's own accounts are gone, a conversation there is not. */
+  @Test
+  void finish_Should_wait_While_somebodyRegisteredElsewhereHasAnUnmarkedConversation() {
+    when(sessionRepository.findUserIdsRegisteredElsewhereWithSessionsInTenant(TRAEGER))
+        .thenReturn(List.of("anna"));
+
+    assertThat(finisher.finishMarkedTenants())
+        .extracting(outcome -> outcome.step().name())
+        .containsExactly("WAITING_FOR_CONVERSATIONS");
     verify(tenantService, never()).removeTenant(anyLong());
   }
 

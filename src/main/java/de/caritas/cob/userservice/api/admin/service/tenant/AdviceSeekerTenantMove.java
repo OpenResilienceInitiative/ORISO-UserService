@@ -57,6 +57,23 @@ public class AdviceSeekerTenantMove {
     return TenantContext.supplyAcrossTenants(() -> move(userId, leaving));
   }
 
+  /**
+   * Advice seekers registered elsewhere who still have a conversation with {@code leaving}. Found
+   * by the conversation's own Träger, so it does not matter whether its centre is marked already.
+   */
+  public List<String> findRegisteredElsewhereWithSessionsAt(long leaving) {
+    return TenantContext.supplyAcrossTenants(
+        () -> sessionRepository.findUserIdsRegisteredElsewhereWithSessionsInTenant(leaving));
+  }
+
+  /** Marks the advice seeker's conversations with {@code leaving}; the account stays as it is. */
+  public void markSessionsAt(String userId, long leaving) {
+    TenantContext.supplyAcrossTenants(
+        () ->
+            sessionRepository.markSessionsOfUserInTenantForDeletion(
+                userId, leaving, LocalDateTime.now(clock)));
+  }
+
   private boolean move(String userId, long leaving) {
     // Asked before the row is locked: it is a call to another service.
     var tenantByCentre = tenantsOfCentresOf(userId);
@@ -135,7 +152,7 @@ public class AdviceSeekerTenantMove {
     var agencyIds = centresOf(userId);
     if (!tenantByCentre.keySet().containsAll(agencyIds)) {
       throw new IllegalStateException(
-          "Advice seeker joined a centre during the move; the next run decides again");
+          "Advice seeker joined a centre during the move; deleting the Träger again decides");
     }
     return agencyIds.stream()
         .map(tenantByCentre::get)
@@ -164,7 +181,7 @@ public class AdviceSeekerTenantMove {
                       .map(User::getTenantId)
                       .ifPresent(tenant -> identityTenantUpdater.updateTenant(userId, tenant)));
     } catch (RuntimeException failure) {
-      // The next run of the deletion moves the account again and brings both together.
+      // Deleting the Träger again moves the account again and brings both together.
       log.error(
           "Move of advice seeker {} was rolled back but the identity provider keeps the new Träger"
               + " ({})",

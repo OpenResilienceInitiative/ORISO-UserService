@@ -668,6 +668,16 @@ public interface SessionRepository extends CrudRepository<Session, Long>, Sessio
       @Param("tenantId") Long tenantId,
       @Param("now") LocalDateTime now);
 
+  /**
+   * Advice seekers with a session at the Träger that is not marked, although their account is not
+   * registered there. Accounts already in deletion are left out: their sessions go with them.
+   */
+  @Query(
+      "select distinct u.userId from Session s join s.user u"
+          + " where coalesce(s.tenantId, 1L) = :tenantId and s.deleteDate is null"
+          + " and u.deleteDate is null and (u.tenantId is null or u.tenantId <> :tenantId)")
+  List<String> findUserIdsRegisteredElsewhereWithSessionsInTenant(@Param("tenantId") Long tenantId);
+
   /** Whether the advice seeker has a session outside the Beratungsstelle that is not marked. */
   @Query(
       "select count(s) > 0 from Session s where s.user.userId = :userId"
