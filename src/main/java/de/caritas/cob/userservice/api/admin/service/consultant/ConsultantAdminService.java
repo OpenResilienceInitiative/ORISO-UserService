@@ -421,13 +421,13 @@ public class ConsultantAdminService {
                 .collect(Collectors.groupingBy(row -> row.getSession().getId()));
     sessions.forEach(
         session -> {
-          // The case of a members-only chat lives with the chat: it goes to a remaining
-          // participant, or is retired, never deleted under a chat that still exists.
           // A group chat at another Träger's centre is handed over when the account goes; its
           // technical session goes along.
           if (groupsAtOtherCentres.keepsTechnicalSession(session, consultant)) {
             return;
           }
+          // The case of a members-only chat lives with the chat: it goes to a remaining
+          // participant, or is retired, never deleted under a chat that still exists.
           if (membersOnlyChatAccess.concerns(session)
               && membersOnlyRevocation.keepCaseOnDeletionOf(session, consultant)) {
             return;

@@ -1,6 +1,7 @@
 package de.caritas.cob.userservice.api.workflow.delete.action.consultant;
 
 import static de.caritas.cob.userservice.api.workflow.delete.model.DeletionSourceType.CONSULTANT;
+import static org.apache.commons.lang3.StringUtils.isBlank;
 
 import de.caritas.cob.userservice.api.actions.ActionCommand;
 import de.caritas.cob.userservice.api.adapters.matrix.MatrixSynapseService;
@@ -12,6 +13,7 @@ import de.caritas.cob.userservice.api.tenant.TenantContext;
 import de.caritas.cob.userservice.api.workflow.delete.action.DeleteMatrixUserAction;
 import de.caritas.cob.userservice.api.workflow.delete.action.MatrixAccountUse;
 import de.caritas.cob.userservice.api.workflow.delete.model.ConsultantDeletionWorkflowDTO;
+import java.util.Set;
 import lombok.NonNull;
 import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Component;
@@ -21,6 +23,7 @@ import org.springframework.stereotype.Component;
 public class DeleteMatrixConsultantAction extends DeleteMatrixUserAction
     implements ActionCommand<ConsultantDeletionWorkflowDTO> {
 
+  private final @NonNull MatrixSynapseService matrixSynapseService;
   private final @NonNull SessionRepository sessionRepository;
   private final @NonNull ConsultantRepository consultantRepository;
   private final @NonNull UserRepository userRepository;
@@ -31,6 +34,7 @@ public class DeleteMatrixConsultantAction extends DeleteMatrixUserAction
       @NonNull ConsultantRepository consultantRepository,
       @NonNull UserRepository userRepository) {
     super(matrixSynapseService);
+    this.matrixSynapseService = matrixSynapseService;
     this.sessionRepository = sessionRepository;
     this.consultantRepository = consultantRepository;
     this.userRepository = userRepository;
@@ -62,6 +66,7 @@ public class DeleteMatrixConsultantAction extends DeleteMatrixUserAction
         // took the released name, which reactivated the account for them (#1489).
         return;
       }
+      handKeptRoomsToAdmin(actionTarget.getKeptRoomIds(), consultant.getMatrixUserId());
       deactivateMatrixUser(consultant.getMatrixUserId());
     } catch (Exception e) {
       appendErrorsForSourceType(
@@ -69,6 +74,29 @@ public class DeleteMatrixConsultantAction extends DeleteMatrixUserAction
           CONSULTANT,
           actionTarget.getConsultant().getMatrixUserId(),
           e);
+    }
+  }
+
+  /**
+   * Deactivating the account takes it out of its rooms. Where it is the only one holding the
+   * owner's level in a kept group chat, the technical admin gets that level first, or nobody could
+   * ever raise a new owner.
+   *
+   * @throws IllegalStateException if a room could not be prepared; the account then stays
+   */
+  private void handKeptRoomsToAdmin(Set<String> roomIds, String matrixUserId) {
+    if (isBlank(matrixUserId)) {
+      return;
+    }
+    for (var roomId : roomIds) {
+      var members = matrixSynapseService.getRoomMembers(roomId);
+      if (members.isPresent() && !members.get().contains(matrixUserId)) {
+        continue;
+      }
+      if (!matrixSynapseService.ensureAdminHoldsRoomPower(
+          roomId, matrixUserId, matrixSynapseService.loginAsUserAccessToken(matrixUserId))) {
+        throw new IllegalStateException(ERROR_REASON);
+      }
     }
   }
 

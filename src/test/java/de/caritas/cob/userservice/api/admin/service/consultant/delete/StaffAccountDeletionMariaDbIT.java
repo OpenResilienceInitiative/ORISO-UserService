@@ -33,6 +33,7 @@ import de.caritas.cob.userservice.api.model.CaseHandoverRequest.Direction;
 import de.caritas.cob.userservice.api.model.CaseHandoverRequest.Status;
 import de.caritas.cob.userservice.api.model.Chat;
 import de.caritas.cob.userservice.api.model.ChatAgency;
+import de.caritas.cob.userservice.api.model.ChatMatrixRoom;
 import de.caritas.cob.userservice.api.model.Consultant;
 import de.caritas.cob.userservice.api.model.ConsultantAgency;
 import de.caritas.cob.userservice.api.model.ConsultantStatus;
@@ -70,8 +71,11 @@ import de.caritas.cob.userservice.api.service.adminlogs.AdminLogPlaceNames;
 import de.caritas.cob.userservice.api.service.adminlogs.AdminLogReach;
 import de.caritas.cob.userservice.api.service.archive.PendingCircleDeletionService;
 import de.caritas.cob.userservice.api.service.chat.CircleTakeoverService;
+import de.caritas.cob.userservice.api.service.chat.GroupChatConsultantAccess;
 import de.caritas.cob.userservice.api.service.chat.GroupChatMatrixCleanupService;
 import de.caritas.cob.userservice.api.service.chat.GroupCounsellingDpaPolicy;
+import de.caritas.cob.userservice.api.service.chat.InternalGroupChatRecipientScopeResolver;
+import de.caritas.cob.userservice.api.service.chat.MembersOnlyChatAccess;
 import de.caritas.cob.userservice.api.service.chat.MembersOnlyRevocation;
 import de.caritas.cob.userservice.api.service.deletionsettings.DeletionSettingKey;
 import de.caritas.cob.userservice.api.service.deletionsettings.DeletionSettingsService;
@@ -344,7 +348,8 @@ class StaffAccountDeletionMariaDbIT {
             accounts,
             mock(GroupCounsellingDpaPolicy.class),
             mock(ChatMatrixRoomHistory.class),
-            matrix);
+            matrix,
+            chatRooms);
     var revocation =
         new MembersOnlyRevocation(
             sessions,
@@ -390,6 +395,7 @@ class StaffAccountDeletionMariaDbIT {
     long otherCentre = 2975L;
     long otherTenant = 8L;
     String room = "!group-2974:test";
+    String nextRoom = "!group-2974-next:test";
     Long circleId = circle(A);
     transactions.executeWithoutResult(
         ignored -> {
@@ -409,7 +415,12 @@ class StaffAccountDeletionMariaDbIT {
           chats.save(circle);
           chatAgencies.deleteAll(chatAgencies.findByChat_Id(circleId));
           chatAgencies.save(new ChatAgency(circle, otherCentre));
+          // Only a member may get it; its current and its prepared next room are on record.
+          takesPart(circleId, C, ParticipantRole.PARTICIPANT);
+          chatRooms.save(new ChatMatrixRoom(room, circle, 0, TENANT));
+          chatRooms.save(new ChatMatrixRoom(nextRoom, circle, 1, TENANT));
         });
+    var history = new ChatMatrixRoomHistory(chats, chatRooms);
     Long technicalId = session(A, room);
     String systemUser = "group-chat-system-" + TENANT;
     jdbc.update(
@@ -433,8 +444,9 @@ class StaffAccountDeletionMariaDbIT {
             mock(GroupChatMatrixCleanupService.class),
             accounts,
             mock(GroupCounsellingDpaPolicy.class),
-            mock(ChatMatrixRoomHistory.class),
-            matrix);
+            history,
+            matrix,
+            chatRooms);
     var groups =
         new GroupsAtOtherCentres(
             chats,
@@ -449,7 +461,12 @@ class StaffAccountDeletionMariaDbIT {
             mock(CircleTakeoverNotificationService.class),
             mock(GroupChatMatrixCleanupService.class),
             new ConsultantPictureStore(consultants, null, null, entityManager, null),
-            transactionManager);
+            transactionManager,
+            new GroupChatConsultantAccess(
+                participants,
+                mock(InternalGroupChatRecipientScopeResolver.class),
+                new MembersOnlyChatAccess(chats, participants)),
+            consultants);
     var errors = new ArrayList<DeletionWorkflowError>();
     // As in the nightly run: the account is marked already.
     transactions.executeWithoutResult(ignored -> due(A, NOW.minusMinutes(1), null));
@@ -462,6 +479,9 @@ class StaffAccountDeletionMariaDbIT {
       assertThat(errors).isEmpty();
       assertThat(kept).isEmpty();
       assertThat(ownerOf(circleId)).isEqualTo(C);
+      List<String> readable =
+          transactions.execute(ignored -> history.context(nextRoom).orElseThrow().roomIds());
+      assertThat(readable).contains(room, nextRoom);
       assertThat(deleteAccountRow(A)).isEmpty();
       assertThat(consultants.findById(A)).isEmpty();
       assertThat(

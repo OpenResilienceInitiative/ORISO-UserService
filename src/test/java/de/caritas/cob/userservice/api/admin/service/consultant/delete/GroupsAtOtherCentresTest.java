@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -15,6 +16,8 @@ import de.caritas.cob.userservice.api.model.Chat;
 import de.caritas.cob.userservice.api.model.Consultant;
 import de.caritas.cob.userservice.api.model.ConsultantAgency;
 import de.caritas.cob.userservice.api.model.ConversationType;
+import de.caritas.cob.userservice.api.model.GroupChatParticipant;
+import de.caritas.cob.userservice.api.model.GroupChatParticipant.ParticipantRole;
 import de.caritas.cob.userservice.api.model.Session;
 import de.caritas.cob.userservice.api.model.User;
 import de.caritas.cob.userservice.api.picture.ConsultantPictureStore;
@@ -22,11 +25,16 @@ import de.caritas.cob.userservice.api.port.out.ChatAgencyRepository;
 import de.caritas.cob.userservice.api.port.out.ChatAgencyRow;
 import de.caritas.cob.userservice.api.port.out.ChatRepository;
 import de.caritas.cob.userservice.api.port.out.ConsultantAgencyRepository;
+import de.caritas.cob.userservice.api.port.out.ConsultantRepository;
 import de.caritas.cob.userservice.api.port.out.GroupChatParticipantRepository;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
 import de.caritas.cob.userservice.api.port.out.UserRepository;
 import de.caritas.cob.userservice.api.service.chat.CircleTakeoverService;
+import de.caritas.cob.userservice.api.service.chat.GroupChatConsultantAccess;
 import de.caritas.cob.userservice.api.service.chat.GroupChatMatrixCleanupService;
+import de.caritas.cob.userservice.api.service.chat.InternalGroupChatRecipientScope;
+import de.caritas.cob.userservice.api.service.chat.InternalGroupChatRecipientScopeResolver;
+import de.caritas.cob.userservice.api.service.chat.MembersOnlyChatAccess;
 import de.caritas.cob.userservice.api.service.deletionsettings.DeletionSettingsService;
 import de.caritas.cob.userservice.api.service.deletionsettings.StaffCircleRule;
 import de.caritas.cob.userservice.api.service.notification.CircleTakeoverNotificationService;
@@ -41,6 +49,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.springframework.dao.QueryTimeoutException;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.SimpleTransactionStatus;
 
@@ -66,6 +75,11 @@ class GroupsAtOtherCentresTest {
   private final ConsultantPictureStore rows = mock(ConsultantPictureStore.class);
   private final PlatformTransactionManager transactions = mock(PlatformTransactionManager.class);
 
+  private final InternalGroupChatRecipientScopeResolver scopes =
+      mock(InternalGroupChatRecipientScopeResolver.class);
+  private final ConsultantRepository consultants = mock(ConsultantRepository.class);
+  private final List<GroupChatParticipant> roster = new ArrayList<>();
+
   private final GroupsAtOtherCentres groups =
       new GroupsAtOtherCentres(
           chats,
@@ -80,7 +94,9 @@ class GroupsAtOtherCentresTest {
           notices,
           cleanup,
           rows,
-          transactions);
+          transactions,
+          new GroupChatConsultantAccess(rosters, scopes, new MembersOnlyChatAccess(chats, rosters)),
+          consultants);
 
   private final Consultant leaving = consultant("leaving", 1L);
   private final Consultant colleague = consultant("colleague", 2L);
@@ -109,9 +125,10 @@ class GroupsAtOtherCentresTest {
   @EnumSource(
       value = StaffCircleRule.class,
       names = {"TAKEOVER_PROPOSED", "TAKEOVER_REQUIRED"})
-  void aCounsellorOfTheCentreTakesItOver_andTheTechnicalSessionMovesAlong(StaffCircleRule rule) {
+  void aMemberOfTheCentreTakesItOver_andTheTechnicalSessionMovesAlong(StaffCircleRule rule) {
     when(settings.circleRuleForStaffDeletion()).thenReturn(rule);
     atCentre(colleague);
+    member(colleague, ParticipantRole.PARTICIPANT);
     var technical = technicalSession();
     var systemUser = new User();
     systemUser.setUserId("group-chat-system-2");
@@ -141,6 +158,7 @@ class GroupsAtOtherCentresTest {
   @Test
   void itIsKeptAndReported_When_theTakeoverFails() {
     atCentre(colleague);
+    member(colleague, ParticipantRole.PARTICIPANT);
     when(takeover.takeOver(CHAT, leaving, "colleague"))
         .thenThrow(new IllegalStateException("Synapse down"));
 
@@ -193,6 +211,112 @@ class GroupsAtOtherCentresTest {
 
     when(centreTenants.of(any())).thenReturn(Map.of(CENTRE, 1L));
     assertThat(groups.keepsTechnicalSession(technical, leaving)).isFalse();
+  }
+
+  @Test
+  void aCounsellorOfTheCentreWhomThePlatformRuleRefusesDoesNotGetIt() {
+    atCentre(colleague);
+
+    assertThat(handOver()).containsExactly(chat);
+
+    verify(takeover, never()).takeOver(anyLong(), any(), anyString());
+    assertThat(errors).hasSize(1);
+  }
+
+  @Test
+  void aPrivateChatGoesOnlyToOneOfItsMembers() {
+    chat.setConversationType(ConversationType.INTERNAL_GROUP);
+    chat.setMembersOnly(true);
+    var member = consultant("member", 2L);
+    atCentre(colleague);
+    member(member, ParticipantRole.PARTICIPANT);
+    when(rows.lockActiveConsultant("member")).thenReturn(member);
+    when(takeover.takeOver(CHAT, leaving, "member")).thenReturn(chat);
+
+    assertThat(handOver()).isEmpty();
+
+    verify(takeover).takeOver(CHAT, leaving, "member");
+    verify(takeover, never()).takeOver(CHAT, leaving, "colleague");
+  }
+
+  /** Leads before other members, members before counsellors the Träger's scope admits. */
+  @Test
+  void candidatesAreTriedMembersFirst() {
+    platformWideTeamChat();
+    atCentre(consultant("a-nonmember", 2L));
+    member(consultant("b-participant", 2L), ParticipantRole.PARTICIPANT);
+    member(consultant("c-lead", 2L), ParticipantRole.CO_MODERATOR);
+    for (var id : List.of("a-nonmember", "b-participant", "c-lead")) {
+      var candidate = consultant(id, 2L);
+      when(rows.lockActiveConsultant(id)).thenReturn(candidate);
+      when(takeover.takeOver(CHAT, leaving, id)).thenThrow(new IllegalStateException("refused"));
+    }
+
+    assertThat(handOver()).containsExactly(chat);
+
+    var order = inOrder(takeover);
+    order.verify(takeover).takeOver(CHAT, leaving, "c-lead");
+    order.verify(takeover).takeOver(CHAT, leaving, "b-participant");
+    order.verify(takeover).takeOver(CHAT, leaving, "a-nonmember");
+  }
+
+  @Test
+  void anInfrastructureFailureEndsTheAttempts() {
+    member(colleague, ParticipantRole.CO_MODERATOR);
+    member(consultant("second", 2L), ParticipantRole.PARTICIPANT);
+    atCentre(colleague);
+    when(takeover.takeOver(CHAT, leaving, "colleague"))
+        .thenThrow(new QueryTimeoutException("database"));
+
+    assertThat(handOver()).containsExactly(chat);
+
+    verify(takeover, never()).takeOver(CHAT, leaving, "second");
+    assertThat(errors).hasSize(1);
+  }
+
+  @Test
+  void aRunThatLostItsLeaseHandsNothingOverAndKeepsTheChat() {
+    member(colleague, ParticipantRole.PARTICIPANT);
+    atCentre(colleague);
+
+    assertThat(groups.handOverOrKeep(List.of(chat), leaving, () -> false, errors))
+        .containsExactly(chat);
+
+    verify(takeover, never()).takeOver(anyLong(), any(), anyString());
+    assertThat(errors).isEmpty();
+  }
+
+  @Test
+  void itIsKept_When_theRosterCannotBeRead() {
+    when(rosters.findBySeriesIdInOrderById(List.of(CHAT)))
+        .thenThrow(new IllegalStateException("down"));
+
+    assertThat(handOver()).containsExactly(chat);
+
+    assertThat(errors).hasSize(1);
+  }
+
+  private void platformWideTeamChat() {
+    chat.setConversationType(ConversationType.INTERNAL_GROUP);
+    when(scopes.resolve(any())).thenReturn(InternalGroupChatRecipientScope.PLATFORM);
+  }
+
+  private void member(Consultant consultant, ParticipantRole role) {
+    var row =
+        GroupChatParticipant.builder()
+            .chatId(1L)
+            .seriesId(CHAT)
+            .consultantId(consultant.getId())
+            .role(role)
+            .build();
+    roster.add(row);
+    lenient().when(rosters.findBySeriesIdInOrderById(List.of(CHAT))).thenReturn(roster);
+    lenient()
+        .when(rosters.findBySeriesIdAndConsultantId(CHAT, consultant.getId()))
+        .thenReturn(Optional.of(row));
+    lenient()
+        .when(consultants.findByIdAndDeleteDateIsNull(consultant.getId()))
+        .thenReturn(Optional.of(consultant));
   }
 
   private List<Chat> handOver() {

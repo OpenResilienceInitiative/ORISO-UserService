@@ -289,11 +289,6 @@ public class LiveChatAccountClaimService {
         .collect(Collectors.toSet());
   }
 
-  /**
-   * Checks eligibility under the guest and session locks, then commits the claim before external
-   * identity deletion starts. Waiting and accepting must respect the claim even when the later
-   * deletion transaction rolls back.
-   */
   /** The claim on the account of a guest who went silent in the queue; see {@link #expired}. */
   @Transactional(propagation = Propagation.REQUIRES_NEW)
   public boolean claimExpiredQueueCleanup(String userId, LocalDateTime holdCutoff) {
@@ -346,6 +341,11 @@ public class LiveChatAccountClaimService {
     return records.existsByUserIdAndLifecycle(userId, LiveChatAccountLifecycle.CLEANUP_STARTED);
   }
 
+  /**
+   * Checks eligibility under the guest and session locks, then commits the claim before external
+   * identity deletion starts. Waiting and accepting must respect the claim even when the later
+   * deletion transaction rolls back.
+   */
   private Optional<User> claimCleanup(
       String userId, Predicate<User> stillEligible, boolean allowFinishedClaim) {
     inactivity.lockIfPresent(userId);

@@ -11,7 +11,9 @@ import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.lenient;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -25,6 +27,7 @@ import de.caritas.cob.userservice.api.workflow.delete.model.ConsultantDeletionWo
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionWorkflowError;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -94,20 +97,71 @@ public class DeleteMatrixConsultantActionTest {
   /** ORISO-Frontend#3066: a group chat nobody could take over keeps its room. */
   @Test
   public void execute_Should_notPurgeTheRoomOfAKeptGroupChat() {
-    Consultant consultant = consultantWithMatrixUserId();
     Session session = new Session();
     session.setMatrixRoomId(MATRIX_ROOM_ID);
     when(sessionRepository.findByConsultantId(eq(CONSULTANT_ID), any(Pageable.class)))
         .thenReturn(new PageImpl<>(List.of(session)));
+    givenKeptRoomWithPowerHandedOver(true);
     when(matrixSynapseService.deactivateUser(MATRIX_USER_ID)).thenReturn(true);
-    ConsultantDeletionWorkflowDTO workflowDTO =
-        new ConsultantDeletionWorkflowDTO(consultant, new ArrayList<>());
-    workflowDTO.getKeptRoomIds().add(MATRIX_ROOM_ID);
+
+    deleteMatrixConsultantAction.execute(keptRoomWorkflow());
+
+    verify(matrixSynapseService, never()).purgeRoom(MATRIX_ROOM_ID);
+  }
+
+  /** The kept room must not lose its only holder of the owner's level with the account. */
+  @Test
+  public void execute_Should_giveTheAdminTheRoomPowerOfAKeptRoomBeforeDeactivating() {
+    givenKeptRoomWithPowerHandedOver(true);
+    when(matrixSynapseService.deactivateUser(MATRIX_USER_ID)).thenReturn(true);
+    ConsultantDeletionWorkflowDTO workflowDTO = keptRoomWorkflow();
 
     deleteMatrixConsultantAction.execute(workflowDTO);
 
-    org.mockito.Mockito.verify(matrixSynapseService, org.mockito.Mockito.never())
-        .purgeRoom(MATRIX_ROOM_ID);
+    var order = inOrder(matrixSynapseService);
+    order
+        .verify(matrixSynapseService)
+        .ensureAdminHoldsRoomPower(MATRIX_ROOM_ID, MATRIX_USER_ID, "token");
+    order.verify(matrixSynapseService).deactivateUser(MATRIX_USER_ID);
+    assertThat(workflowDTO.getDeletionWorkflowErrors(), hasSize(0));
+  }
+
+  @Test
+  public void execute_Should_keepTheAccount_When_theRoomPowerCannotBeHandedOver() {
+    givenKeptRoomWithPowerHandedOver(false);
+    ConsultantDeletionWorkflowDTO workflowDTO = keptRoomWorkflow();
+
+    deleteMatrixConsultantAction.execute(workflowDTO);
+
+    verify(matrixSynapseService, never()).deactivateUser(any());
+    assertThat(workflowDTO.getDeletionWorkflowErrors(), hasSize(1));
+    assertThat(workflowDTO.getDeletionWorkflowErrors().get(0).getIdentifier(), is(MATRIX_USER_ID));
+  }
+
+  @Test
+  public void execute_Should_deactivate_When_theAccountAlreadyLeftTheKeptRoom() {
+    when(matrixSynapseService.getRoomMembers(MATRIX_ROOM_ID))
+        .thenReturn(Optional.of(List.of("@somebody:matrix.example")));
+    when(matrixSynapseService.deactivateUser(MATRIX_USER_ID)).thenReturn(true);
+
+    deleteMatrixConsultantAction.execute(keptRoomWorkflow());
+
+    verify(matrixSynapseService).deactivateUser(MATRIX_USER_ID);
+  }
+
+  private ConsultantDeletionWorkflowDTO keptRoomWorkflow() {
+    var workflowDTO =
+        new ConsultantDeletionWorkflowDTO(consultantWithMatrixUserId(), new ArrayList<>());
+    workflowDTO.getKeptRoomIds().add(MATRIX_ROOM_ID);
+    return workflowDTO;
+  }
+
+  private void givenKeptRoomWithPowerHandedOver(boolean handedOver) {
+    when(matrixSynapseService.getRoomMembers(MATRIX_ROOM_ID))
+        .thenReturn(Optional.of(List.of(MATRIX_USER_ID)));
+    when(matrixSynapseService.loginAsUserAccessToken(MATRIX_USER_ID)).thenReturn("token");
+    when(matrixSynapseService.ensureAdminHoldsRoomPower(MATRIX_ROOM_ID, MATRIX_USER_ID, "token"))
+        .thenReturn(handedOver);
   }
 
   @Test

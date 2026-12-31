@@ -16,10 +16,12 @@ import de.caritas.cob.userservice.api.port.out.ChatAgencyRepository;
 import de.caritas.cob.userservice.api.port.out.ChatAgencyRow;
 import de.caritas.cob.userservice.api.port.out.ChatRepository;
 import de.caritas.cob.userservice.api.port.out.ConsultantAgencyRepository;
+import de.caritas.cob.userservice.api.port.out.ConsultantRepository;
 import de.caritas.cob.userservice.api.port.out.GroupChatParticipantRepository;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
 import de.caritas.cob.userservice.api.port.out.UserRepository;
 import de.caritas.cob.userservice.api.service.chat.CircleTakeoverService;
+import de.caritas.cob.userservice.api.service.chat.GroupChatConsultantAccess;
 import de.caritas.cob.userservice.api.service.chat.GroupChatMatrixCleanupService;
 import de.caritas.cob.userservice.api.service.deletionsettings.DeletionSettingsService;
 import de.caritas.cob.userservice.api.service.deletionsettings.StaffCircleRule;
@@ -33,16 +35,21 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.function.BooleanSupplier;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.dao.DataAccessResourceFailureException;
+import org.springframework.dao.TransientDataAccessException;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.CannotCreateTransactionException;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.web.client.ResourceAccessException;
 
 /**
  * Self-help circles and internal team chats at a centre of another Träger than their owner's
@@ -70,6 +77,8 @@ public class GroupsAtOtherCentres {
   private final GroupChatMatrixCleanupService matrixCleanup;
   private final ConsultantPictureStore consultantRows;
   private final PlatformTransactionManager transactionManager;
+  private final GroupChatConsultantAccess consultantAccess;
+  private final ConsultantRepository consultantRepository;
 
   /**
    * Whether the technical session next to a group chat stays when its owner is marked for deletion,
@@ -137,15 +146,26 @@ public class GroupsAtOtherCentres {
       if (!isElsewhere(at, tenantByCentre, leaving)) {
         continue;
       }
-      var roster = participantRepository.findBySeriesIdInOrderById(List.of(chat.getId()));
-      // A private chat nobody else takes part in has nobody it could be taken from.
-      if (chat.isMembersOnly()
-          && roster.stream().allMatch(row -> leaving.getId().equals(row.getConsultantId()))) {
-        continue;
+      var handedOver = false;
+      try {
+        var roster = participantRepository.findBySeriesIdInOrderById(List.of(chat.getId()));
+        // A private chat nobody else takes part in has nobody it could be taken from.
+        if (chat.isMembersOnly()
+            && roster.stream().allMatch(row -> leaving.getId().equals(row.getConsultantId()))) {
+          continue;
+        }
+        if (!runStillOwned.getAsBoolean()) {
+          stays.add(chat);
+          continue;
+        }
+        handedOver = handOver(chat, leaving, eligible(chat, leaving, at, tenantByCentre, roster));
+      } catch (RuntimeException failure) {
+        log.warn(
+            "Could not tell who may take group chat {} over ({})",
+            chat.getId(),
+            failure.getClass().getSimpleName());
       }
-      if (!runStillOwned.getAsBoolean()) {
-        stays.add(chat);
-      } else if (!handOver(chat, leaving, eligible(chat, leaving, at, tenantByCentre, roster))) {
+      if (!handedOver) {
         errors.add(kept(chat, "Group chat of another Träger could not be handed over; kept"));
         stays.add(chat);
       }
@@ -193,7 +213,11 @@ public class GroupsAtOtherCentres {
                     .equals(tenantByCentre.getOrDefault(centre, CentreTenants.UNKNOWN)));
   }
 
-  /** Who already leads or moderates the chat comes first. */
+  /**
+   * Counsellors of the centre's Träger whom {@link GroupChatConsultantAccess#mayAccess} admits to
+   * the chat: nobody gets a group by deletion whom the platform would refuse it. Members come
+   * first, those who lead or moderate the chat before the others.
+   */
   private List<Consultant> eligible(
       Chat chat,
       Consultant leaving,
@@ -212,33 +236,42 @@ public class GroupsAtOtherCentres {
     if (others.isEmpty()) {
       return List.of();
     }
-    var members =
-        roster.stream().map(GroupChatParticipant::getConsultantId).collect(Collectors.toSet());
-    var leads =
+    var tenants = others.stream().map(tenantByCentre::get).collect(Collectors.toSet());
+    var rank =
         roster.stream()
-            .filter(row -> row.getRole() != ParticipantRole.PARTICIPANT)
-            .map(GroupChatParticipant::getConsultantId)
-            .collect(Collectors.toSet());
-    return consultantsAt(others, tenantByCentre)
-        .filter(candidate -> !chat.isMembersOnly() || members.contains(candidate.getId()))
+            .collect(
+                Collectors.toMap(
+                    GroupChatParticipant::getConsultantId,
+                    row -> row.getRole() == ParticipantRole.PARTICIPANT ? 1 : 0,
+                    Math::min));
+    // A member need not work at the centre itself.
+    var members =
+        rank.keySet().stream()
+            .map(consultantRepository::findByIdAndDeleteDateIsNull)
+            .flatMap(Optional::stream)
+            .filter(member -> tenants.contains(member.getTenantId()))
+            .filter(StaffCircleService::isActive);
+    var byId = new LinkedHashMap<String, Consultant>();
+    Stream.concat(members, consultantsAt(others, tenantByCentre))
+        .forEach(candidate -> byId.putIfAbsent(candidate.getId(), candidate));
+    return byId.values().stream()
+        .filter(candidate -> !candidate.getId().equals(leaving.getId()))
+        .filter(candidate -> consultantAccess.mayAccess(chat, candidate))
         .sorted(
-            Comparator.comparing((Consultant candidate) -> !leads.contains(candidate.getId()))
+            Comparator.comparing((Consultant candidate) -> rank.getOrDefault(candidate.getId(), 2))
                 .thenComparing(Consultant::getId))
         .toList();
   }
 
   private Stream<Consultant> consultantsAt(Set<Long> centres, Map<Long, Long> tenantByCentre) {
-    var byId = new LinkedHashMap<String, Consultant>();
-    consultantAgencyRepository.findByAgencyIdInAndDeleteDateIsNull(centres).stream()
+    return consultantAgencyRepository.findByAgencyIdInAndDeleteDateIsNull(centres).stream()
         .filter(
             relation ->
                 Objects.equals(
                     relation.getConsultant().getTenantId(),
                     tenantByCentre.get(relation.getAgencyId())))
         .map(ConsultantAgency::getConsultant)
-        .filter(StaffCircleService::isActive)
-        .forEach(candidate -> byId.putIfAbsent(candidate.getId(), candidate));
-    return byId.values().stream();
+        .filter(StaffCircleService::isActive);
   }
 
   private boolean handOver(Chat chat, Consultant leaving, List<Consultant> candidates) {
@@ -253,6 +286,16 @@ public class GroupsAtOtherCentres {
                         status -> takeOver(chat.getId(), leaving, candidate.getId())));
         takeoverNotifications.notifyNewOwner(takenOver, leaving.getId());
         return true;
+      } catch (TransientDataAccessException
+          | DataAccessResourceFailureException
+          | CannotCreateTransactionException
+          | ResourceAccessException failure) {
+        // Not about this candidate: the next one would fail alike. The next run tries again.
+        log.warn(
+            "Group chat {} could not be handed over for now ({})",
+            chat.getId(),
+            failure.getClass().getSimpleName());
+        return false;
       } catch (RuntimeException failure) {
         log.warn(
             "Group chat {} could not be handed to a counsellor ({})",
@@ -279,6 +322,9 @@ public class GroupsAtOtherCentres {
             .findByIdForUpdate(chatId)
             .filter(found -> isOwnedBy(found, leaving) && !found.isDeletionPending())
             .orElseThrow(() -> new IllegalStateException("The group chat changed meanwhile"));
+    if (!consultantAccess.mayAccess(chat, newOwner)) {
+      throw new IllegalStateException("The counsellor may no longer take part in the group chat");
+    }
     var room = chat.getMatrixRoomId();
     var technical =
         room == null

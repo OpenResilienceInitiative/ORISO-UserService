@@ -17,10 +17,12 @@ import de.caritas.cob.userservice.api.adapters.matrix.MatrixSynapseService;
 import de.caritas.cob.userservice.api.exception.httpresponses.ConflictException;
 import de.caritas.cob.userservice.api.exception.httpresponses.CustomValidationHttpStatusException;
 import de.caritas.cob.userservice.api.model.Chat;
+import de.caritas.cob.userservice.api.model.ChatMatrixRoom;
 import de.caritas.cob.userservice.api.model.Consultant;
 import de.caritas.cob.userservice.api.model.ConversationType;
 import de.caritas.cob.userservice.api.model.GroupChatParticipant;
 import de.caritas.cob.userservice.api.model.GroupChatParticipant.ParticipantRole;
+import de.caritas.cob.userservice.api.port.out.ChatMatrixRoomRepository;
 import de.caritas.cob.userservice.api.port.out.ChatRepository;
 import de.caritas.cob.userservice.api.port.out.ConsultantRepository;
 import de.caritas.cob.userservice.api.port.out.GroupChatParticipantRepository;
@@ -59,6 +61,7 @@ class CircleTakeoverServiceTest {
   @Mock GroupCounsellingDpaPolicy dpa;
   @Mock ChatMatrixRoomHistory rooms;
   @Mock MatrixSynapseService synapse;
+  @Mock ChatMatrixRoomRepository roomRecords;
   @InjectMocks CircleTakeoverService service;
 
   private final Consultant leaving = consultant("leaving", "@old:matrix");
@@ -141,6 +144,40 @@ class CircleTakeoverServiceTest {
     service.takeOver(7L, leaving, "new");
 
     assertThat(ownerAtTheCheck.get()).isSameAs(newOwner);
+  }
+
+  /** The real room history refuses a circle whose rooms are recorded for another Träger. */
+  @Test
+  void acrossTraeger_theRoomHistoryMovesWithTheCircle() {
+    newOwner.setTenantId(4L);
+    var records =
+        List.of(
+            new ChatMatrixRoom(ROOM, circle, 0, 3L), new ChatMatrixRoom(NEXT_ROOM, circle, 1, 3L));
+    when(roomRecords.findBySeries_IdOrderByOccurrenceIndexAsc(7L)).thenReturn(records);
+    when(roomRecords.findById(NEXT_ROOM)).thenReturn(Optional.of(records.get(1)));
+    when(chats.findByMatrixRoomIdIn(any()))
+        .thenAnswer(
+            call ->
+                call.<java.util.Collection<String>>getArgument(0).contains(ROOM)
+                    ? List.of(circle)
+                    : List.of());
+    var history = new ChatMatrixRoomHistory(chats, roomRecords);
+
+    new CircleTakeoverService(
+            chats,
+            consultants,
+            participants,
+            membership,
+            cleanup,
+            accounts,
+            dpa,
+            history,
+            synapse,
+            roomRecords)
+        .takeOver(7L, leaving, "new");
+
+    assertThat(records).extracting(ChatMatrixRoom::getOwnerTenantId).containsExactly(4L, 4L);
+    assertThat(history.context(NEXT_ROOM).orElseThrow().roomIds()).contains(ROOM, NEXT_ROOM);
   }
 
   /** Matrix does not roll back: what the member held before is written down before it is raised. */
