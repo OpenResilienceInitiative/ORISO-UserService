@@ -3,6 +3,7 @@ package de.caritas.cob.userservice.api.service.chat;
 import static de.caritas.cob.userservice.api.helper.CustomLocalDateTime.nowInUtc;
 
 import de.caritas.cob.userservice.api.actions.chat.MatrixChatShutdownService;
+import de.caritas.cob.userservice.api.admin.service.asker.GroupChatSystemAccounts;
 import de.caritas.cob.userservice.api.model.Chat;
 import de.caritas.cob.userservice.api.model.Consultant;
 import de.caritas.cob.userservice.api.model.GroupChatParticipant;
@@ -10,6 +11,7 @@ import de.caritas.cob.userservice.api.model.GroupChatParticipant.ParticipantRole
 import de.caritas.cob.userservice.api.model.Session;
 import de.caritas.cob.userservice.api.model.Session.SessionStatus;
 import de.caritas.cob.userservice.api.model.SessionSupervisor;
+import de.caritas.cob.userservice.api.port.out.ChatMatrixRoomRepository;
 import de.caritas.cob.userservice.api.port.out.ChatRepository;
 import de.caritas.cob.userservice.api.port.out.ConsultantRepository;
 import de.caritas.cob.userservice.api.port.out.GroupChatParticipantRepository;
@@ -58,6 +60,7 @@ public class MembersOnlyRevocation {
   private final SessionSupervisorRepository supervisorRepository;
   private final GroupChatMembershipService membershipService;
   private final ChatRepository chatRepository;
+  private final ChatMatrixRoomRepository chatMatrixRoomRepository;
   private final MatrixChatShutdownService shutdownService;
   private final de.caritas.cob.userservice.api.service.matrix.GroupModeratorPowerService
       moderatorPower;
@@ -131,6 +134,7 @@ public class MembersOnlyRevocation {
           sessionIds.stream()
               .map(sessionRepository::findById)
               .flatMap(Optional::stream)
+              .filter(session -> isTechnicalSessionOf(series, session))
               .forEach(
                   session -> {
                     close(session);
@@ -138,6 +142,22 @@ public class MembersOnlyRevocation {
                   });
           return null;
         });
+  }
+
+  /**
+   * A participation's {@code chatId} is not always a session id: an appointment room stores its own
+   * chat id there, which can be the number of somebody's counselling case. Only the technical
+   * session in a room of this chat, the current one or an earlier occurrence's, belongs to it.
+   */
+  private boolean isTechnicalSessionOf(Chat series, Session session) {
+    var room = session.getMatrixRoomId();
+    return GroupChatSystemAccounts.isTechnicalSession(session)
+        && room != null
+        && (room.equals(series.getMatrixRoomId())
+            || chatMatrixRoomRepository
+                .findByRoomId(room)
+                .map(recorded -> series.getId().equals(recorded.getSeries().getId()))
+                .orElse(false));
   }
 
   private void purgeSideRoomsOf(Session session) {
@@ -158,7 +178,9 @@ public class MembersOnlyRevocation {
 
   private void handOverSessionFrom(Chat series, GroupChatParticipant leaving) {
     var session = sessionRepository.findById(leaving.getChatId()).orElse(null);
-    if (session == null || !session.isAdvisedBy(leaving.getConsultantId())) {
+    if (session == null
+        || !isTechnicalSessionOf(series, session)
+        || !session.isAdvisedBy(leaving.getConsultantId())) {
       return;
     }
     successorOf(participantRepository.findBySeriesId(series.getId()), leaving.getConsultantId())
