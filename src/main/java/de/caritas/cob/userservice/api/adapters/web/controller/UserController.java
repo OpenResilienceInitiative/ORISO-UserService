@@ -227,6 +227,48 @@ public class UserController implements UsersApi {
   private final @NonNull RequestedContactSheetService requestedContactSheetService;
   private final @NotNull IdentitySuggestionControllerDelegate identitySuggestionControllerDelegate;
   private final @NonNull DirectLinkControllerDelegate directLinkControllerDelegate;
+  private final @NonNull MediaAiConsentControllerDelegate mediaAiConsentControllerDelegate;
+
+  /** ORISO-Frontend #2976: the caller's own consent to the AI image check in one room. */
+  @Override
+  public ResponseEntity<de.caritas.cob.userservice.api.adapters.web.dto.MediaAiConsentDTO>
+      getMediaAiConsent(@RequestParam String roomId) {
+    return mediaAiConsentControllerDelegate.getMediaAiConsent(roomId);
+  }
+
+  @Override
+  public ResponseEntity<de.caritas.cob.userservice.api.adapters.web.dto.MediaAiConsentDTO>
+      giveMediaAiConsent(
+          @RequestBody
+              de.caritas.cob.userservice.api.adapters.web.dto.MediaAiConsentUpdateDTO request) {
+    return mediaAiConsentControllerDelegate.giveMediaAiConsent(request);
+  }
+
+  @Override
+  public ResponseEntity<de.caritas.cob.userservice.api.adapters.web.dto.MediaAiConsentDTO>
+      revokeMediaAiConsent(@RequestParam String roomId) {
+    return mediaAiConsentControllerDelegate.revokeMediaAiConsent(roomId);
+  }
+
+  /** ORISO-Frontend #2976: whose pictures in this room may go to the AI check; members only. */
+  @Override
+  public ResponseEntity<
+          List<de.caritas.cob.userservice.api.adapters.web.dto.MediaAiSenderConsentDTO>>
+      getMediaAiConsentsOfRoom(@RequestParam String roomId) {
+    return mediaAiConsentControllerDelegate.getMediaAiConsentsOfRoom(roomId);
+  }
+
+  /** ORISO-Frontend #2976: whether one picture may go to the AI check; members only. */
+  @Override
+  public ResponseEntity<de.caritas.cob.userservice.api.adapters.web.dto.MediaAiPictureConsentDTO>
+      getMediaAiConsentOfPicture(
+          @RequestParam String roomId,
+          @RequestParam String eventId,
+          @RequestParam String contentUri,
+          @RequestParam(required = false) String originEventId) {
+    return mediaAiConsentControllerDelegate.getMediaAiConsentOfPicture(
+        roomId, eventId, contentUri, originEventId);
+  }
 
   @Override
   public ResponseEntity<de.caritas.cob.userservice.api.adapters.web.dto.TemporaryAccountDTO>

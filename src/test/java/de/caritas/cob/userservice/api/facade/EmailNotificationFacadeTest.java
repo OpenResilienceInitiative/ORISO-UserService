@@ -970,6 +970,37 @@ class EmailNotificationFacadeTest {
     verify(tenants, times(0)).getRestrictedTenantDataFresh(7L);
   }
 
+  /** Its link opens the Träger they were accepted by, not the one of their account. */
+  @Test
+  void automaticNoticeLinksToTheTenantOfTheConversation_When_MultiTenancyEnabled() {
+    ReflectionTestUtils.setField(emailNotificationFacade, "multiTenancyEnabled", true);
+    when(tenantTemplateSupplier.getTemplateAttributes())
+        .thenAnswer(
+            call ->
+                List.of(
+                    new de.caritas.cob.userservice.mailservice.generated.web.model.TemplateDataDTO()
+                        .key("url")
+                        .value(
+                            "https://tenant-"
+                                + TenantContext.getCurrentTenant()
+                                + ".example.org")));
+    USER.setTenantId(7L);
+    var session = new Session();
+    session.setUser(USER);
+    session.setTenantId(8L);
+    session.setConversationType(ConversationType.AGENCY_COUNSELLING);
+
+    emailNotificationFacade.sendInquiryAcceptedNotification(
+        USER, CONSULTANT, new TenantData(8L, "other"), session);
+
+    var sent = org.mockito.ArgumentCaptor.forClass(MailsDTO.class);
+    verify(mailService).sendEmailNotification(sent.capture());
+    assertThat(sent.getValue().getMails().get(0).getTemplateData())
+        .filteredOn(item -> "url".equals(item.getKey()))
+        .singleElement()
+        .satisfies(item -> assertThat(item.getValue()).isEqualTo("https://tenant-8.example.org"));
+  }
+
   @Test
   void automaticNoticeRefusesASessionOfAnotherPersonOrTenant() {
     USER.setTenantId(7L);

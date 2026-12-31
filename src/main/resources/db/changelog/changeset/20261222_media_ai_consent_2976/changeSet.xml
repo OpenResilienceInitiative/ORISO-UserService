@@ -1,0 +1,62 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+  xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.3.xsd">
+  <!-- ORISO-Frontend #2976: a person's consent to the AI image check per Matrix room. No picture data.
+       One change set per step: a table that exists without its keys (made by hand, or left by a run
+       that stopped halfway) still gets them. -->
+  <changeSet id="20261222-media-ai-consent-2976" author="oriso">
+    <preConditions onFail="MARK_RAN">
+      <not><tableExists tableName="media_ai_consent"/></not>
+    </preConditions>
+    <createTable tableName="media_ai_consent">
+      <column name="id" type="BIGINT" autoIncrement="true"><constraints primaryKey="true" nullable="false"/></column>
+      <column name="user_id" type="VARCHAR(64)"><constraints nullable="false"/></column>
+      <column name="room_id" type="VARCHAR(255)"><constraints nullable="false"/></column>
+      <column name="consented_at" type="DATETIME(6)"><constraints nullable="false"/></column>
+      <column name="revoked_at" type="DATETIME(6)"/>
+    </createTable>
+    <rollback><dropTable tableName="media_ai_consent"/></rollback>
+  </changeSet>
+  <changeSet id="20261222-media-ai-consent-2976-room-collation" author="oriso" dbms="mariadb,mysql">
+    <!-- Matrix room ids are case-sensitive; the default collation is not. -->
+    <sql>
+      ALTER TABLE media_ai_consent
+        MODIFY room_id VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL
+    </sql>
+    <rollback/>
+  </changeSet>
+  <changeSet id="20261222-media-ai-consent-2976-one-row-per-room" author="oriso">
+    <!-- Skipped only when this very key is there. One of the same name on other columns, or one
+         that is not unique, stops the migration with "Duplicate key name": without it a person
+         could have two consents for a room. -->
+    <preConditions onFail="MARK_RAN" onError="HALT">
+      <or>
+        <and>
+          <dbms type="mariadb,mysql"/>
+          <sqlCheck expectedResult="0">SELECT COUNT(*) FROM (
+            SELECT index_name FROM information_schema.statistics
+            WHERE table_schema = DATABASE() AND table_name = 'media_ai_consent'
+              AND index_name = 'uk_media_ai_consent_user_room'
+            GROUP BY index_name
+            HAVING GROUP_CONCAT(column_name ORDER BY seq_in_index) = 'user_id,room_id'
+              AND MAX(non_unique) = 0 AND COUNT(sub_part) = 0
+          ) same_index</sqlCheck>
+        </and>
+        <and>
+          <not><dbms type="mariadb,mysql"/></not>
+          <not><indexExists tableName="media_ai_consent" indexName="uk_media_ai_consent_user_room"/></not>
+        </and>
+      </or>
+    </preConditions>
+    <addUniqueConstraint tableName="media_ai_consent" columnNames="user_id,room_id" constraintName="uk_media_ai_consent_user_room"/>
+  </changeSet>
+  <changeSet id="20261222-media-ai-consent-2976-room-index" author="oriso">
+    <preConditions onFail="MARK_RAN">
+      <not><indexExists tableName="media_ai_consent" indexName="idx_media_ai_consent_room"/></not>
+    </preConditions>
+    <createIndex tableName="media_ai_consent" indexName="idx_media_ai_consent_room">
+      <column name="room_id"/>
+    </createIndex>
+  </changeSet>
+</databaseChangeLog>

@@ -225,7 +225,8 @@ class AgencyDeletionQueriesIT {
     var group = group(owner);
     entityManager.persist(new ChatAgency(group, AGENCY));
     entityManager.persist(new ChatAgency(group, OTHER_AGENCY));
-    group(owner);
+    var staysHere = group(owner);
+    entityManager.persist(new ChatAgency(staysHere, AGENCY));
     entityManager.flush();
 
     assertThat(chatRepository.findCentresWithGroupChats()).contains(AGENCY, OTHER_AGENCY);
@@ -233,7 +234,10 @@ class AgencyDeletionQueriesIT {
     chatAgencyRepository.removeCentre(group.getId(), AGENCY);
     entityManager.clear();
 
-    assertThat(chatRepository.findByAgencyIds(java.util.Set.of(AGENCY))).isEmpty();
+    // Only this group leaves the centre, not every group there.
+    assertThat(chatRepository.findByAgencyIds(java.util.Set.of(AGENCY)))
+        .extracting(Chat::getId)
+        .containsExactly(staysHere.getId());
     assertThat(chatRepository.findByAgencyIds(java.util.Set.of(OTHER_AGENCY)))
         .extracting(Chat::getId)
         .containsExactly(group.getId());

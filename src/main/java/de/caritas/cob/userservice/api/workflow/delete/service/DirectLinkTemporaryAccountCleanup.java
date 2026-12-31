@@ -13,6 +13,7 @@ import de.caritas.cob.userservice.api.model.User;
 import de.caritas.cob.userservice.api.port.out.AgencyInviteLinkRepository;
 import de.caritas.cob.userservice.api.port.out.IdentityAccountRemover;
 import de.caritas.cob.userservice.api.port.out.MatrixCallBindingRepository;
+import de.caritas.cob.userservice.api.port.out.MediaAiConsentRepository;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
 import de.caritas.cob.userservice.api.port.out.UserRepository;
 import de.caritas.cob.userservice.api.service.agencyinvitelink.InviteLinkKind;
@@ -67,6 +68,7 @@ public class DirectLinkTemporaryAccountCleanup {
   private final @NonNull IdentityAccountRemover identityAccountRemover;
   private final @NonNull TemporaryAccountExpiryPolicy expiryPolicy;
   private final @NonNull CallIdentityErasure callIdentityErasure;
+  private final @NonNull MediaAiConsentRepository mediaAiConsents;
 
   /** Ids of live direct-link temporary accounts whose own lifetime is over at {@code now}. */
   @Transactional(readOnly = true)
@@ -209,6 +211,8 @@ public class DirectLinkTemporaryAccountCleanup {
             error(userId, DeletionTargetType.DATABASE, "Unable to delete call identities"));
       }
     }
+    // ORISO-Frontend #2976: the row stays as a tombstone, so nothing else would remove these.
+    mediaAiConsents.deleteByUserId(userId);
     snapshot.setRedactId(null);
     snapshot.setDeletedAt(now);
     userRepository.save(user);
