@@ -67,10 +67,17 @@ class EventNotificationRetentionServiceTest {
     boolean afternoon = LocalTime.now(ZoneOffset.UTC).getHour() >= 12;
     TimeZone.setDefault(TimeZone.getTimeZone(afternoon ? "Etc/GMT-12" : "Etc/GMT+12"));
 
+    LocalDate utcBefore = LocalDate.now(ZoneOffset.UTC);
+
     eventNotificationRetentionService.purgeExpiredNotifications();
 
-    verify(eventNotificationRepository)
-        .deleteReadBefore(LocalDate.now(ZoneOffset.UTC).minusDays(90).atStartOfDay());
+    ArgumentCaptor<LocalDateTime> readCutoff = ArgumentCaptor.forClass(LocalDateTime.class);
+    verify(eventNotificationRepository).deleteReadBefore(readCutoff.capture());
+    // Bracketed, so a run across UTC midnight still passes.
+    assertThat(readCutoff.getValue())
+        .isBetween(
+            utcBefore.minusDays(90).atStartOfDay(),
+            LocalDate.now(ZoneOffset.UTC).minusDays(90).atStartOfDay());
   }
 
   @Test
