@@ -172,6 +172,12 @@
 			<groupId>org.springframework.boot</groupId>
 			<artifactId>spring-boot-starter-opentelemetry</artifactId>
 		</dependency>
+		<!-- Database calls as trace spans; DatabaseSpanConvention keeps SQL text out of them. -->
+		<dependency>
+			<groupId>net.ttddyy.observation</groupId>
+			<artifactId>datasource-micrometer-spring-boot</artifactId>
+			<version>2.3.1</version>
+		</dependency>
 		<!-- io.opentelemetry:opentelemetry-proto requires protobuf-java 4.32.0+
 			generated code (io.grpc + com.google.protobuf.RuntimeVersion checks).
 			The firebase-admin -> grpc/google-cloud-core-grpc chain below pulls the
