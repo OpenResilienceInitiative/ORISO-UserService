@@ -110,9 +110,8 @@ public class LiveChatAccountClaimService {
 
   /**
    * Whether an account has more than forgotten live chats. Its login stays, so only the forgotten
-   * chat itself may be ended. An earlier claim does not change that, it only keeps {@link
-   * #claimCleanup(String, LiveChatSchedule)} from locking the login; a conversion in progress goes
-   * first.
+   * chat itself may be ended. An earlier claim does not change that; only a conversion in progress
+   * goes first.
    */
   @Transactional(readOnly = true)
   public boolean keepsLoginForOtherCounselling(String userId, LiveChatSchedule schedule) {
