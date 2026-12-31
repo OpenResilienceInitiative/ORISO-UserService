@@ -239,5 +239,10 @@ public enum HttpStatusExceptionReason {
    * ORISO-Frontend#2974: the chat server did not make the chosen person the owner of the circle's
    * room. Nothing was deleted or moved; the request can be repeated.
    */
-  CIRCLE_TAKEOVER_FAILED
+  CIRCLE_TAKEOVER_FAILED,
+  /**
+   * US#1029: an invitation's data-protection notice cannot name a controller because neither a
+   * sender organisation nor the platform operator is entered in the Admin (Dokument-Stammdaten).
+   */
+  DATA_CONTROLLER_NOT_ENTERED
 }

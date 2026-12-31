@@ -1,6 +1,7 @@
 package de.caritas.cob.userservice.api.service.accountinvite.mail;
 
 import de.caritas.cob.userservice.api.exception.SmtpSendException;
+import de.caritas.cob.userservice.api.service.email.DataControllerMissingException;
 import de.caritas.cob.userservice.api.service.email.OrisoEmailRenderer.RenderedEmail;
 import de.caritas.cob.userservice.api.service.email.PlatformSmtpSettingsProvider;
 import de.caritas.cob.userservice.api.service.email.layout.BrandedEmail;
@@ -69,7 +70,8 @@ public class InviteMailDispatchService {
    * @param origin whose mail server sends the mail (#1251)
    * @return a receipt confirming the SMTP server accepted the message
    * @throws SmtpSendException if the transport is unavailable/incomplete or the message could not
-   *     be handed over to the SMTP server
+   *     be handed over to the SMTP server; category {@code DATA_CONTROLLER_NOT_ENTERED} when the
+   *     invitation's data-protection notice names no controller (US#1029)
    */
   public InviteMailSendReceipt send(
       String recipient,
@@ -87,6 +89,16 @@ public class InviteMailDispatchService {
       mail = renderBrandedMail(subject, bodyContent, primaryActionUrl, tenantId, language);
     } catch (SmtpSendException exception) {
       throw exception;
+    } catch (DataControllerMissingException noController) {
+      // US#1029: missing master data, not a transport fault. Same strict contract (confirmed not
+      // sent, so callers release their claim), but its own category: the Admin gets 409
+      // DATA_CONTROLLER_NOT_ENTERED and can fix it, instead of a 502 that blames the mail server.
+      throw new SmtpSendException(
+          SmtpSendException.Category.DATA_CONTROLLER_NOT_ENTERED,
+          SmtpSendException.DeliveryDisposition.CONFIRMED_NOT_SENT,
+          "DATA_CONTROLLER_NOT_ENTERED: invite mail not sent, its data-protection notice names no"
+              + " controller",
+          noController);
     } catch (RuntimeException exception) {
       throw new SmtpSendException(
           SmtpSendException.Category.SMTP_TRANSPORT_FAILED,
@@ -192,6 +204,22 @@ public class InviteMailDispatchService {
       String subject, String bodyContent, String primaryActionUrl, Long tenantId, String language) {
     return inviteFrameMailRenderer.render(
         subject, bodyContent, primaryActionUrl, tenantId, language);
+  }
+
+  /**
+   * As {@link #renderBrandedMail(String, String, String, Long, String)}, stating whether the mail
+   * is an invitation and therefore carries the data-protection notice (US#1029). For the Admin
+   * preview, whose sample accept link does not make every template kind an invitation.
+   */
+  public BrandedEmail renderBrandedMail(
+      String subject,
+      String bodyContent,
+      String primaryActionUrl,
+      Long tenantId,
+      String language,
+      boolean invitation) {
+    return inviteFrameMailRenderer.render(
+        subject, bodyContent, primaryActionUrl, tenantId, language, invitation);
   }
 
   private InviteSmtpSettings resolveGlobalSmtpSettings() {

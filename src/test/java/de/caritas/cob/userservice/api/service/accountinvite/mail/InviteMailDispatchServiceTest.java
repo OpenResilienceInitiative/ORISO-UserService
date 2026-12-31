@@ -190,4 +190,48 @@ class InviteMailDispatchServiceTest {
                 assertThat(exception.getDeliveryDisposition())
                     .isEqualTo(SmtpSendException.DeliveryDisposition.DELIVERY_UNCERTAIN));
   }
+
+  /**
+   * US#1029: an invitation whose data-protection notice cannot name a controller is not an SMTP
+   * fault. It keeps the strict send contract (confirmed not sent, so callers release their claim)
+   * but carries its own category, which the API answers as 409 DATA_CONTROLLER_NOT_ENTERED.
+   */
+  @Test
+  void anInvitationWithoutAController_isConfirmedNotSent_withItsOwnCategory() {
+    givenNeutralBranding();
+    var service =
+        new InviteMailDispatchService(
+            de.caritas.cob.userservice.api.service.email.PlatformSmtpSettingsFixture.configured(
+                "u", "p"),
+            inviteMailTransport,
+            InviteFrameMailRendererFixture.inviteFrameMailRenderer(
+                emailBrandingResolver,
+                de.caritas.cob.userservice.api.service.email.sender.SenderOrganisationFixture
+                    .nobody()),
+            TenantMailRoutingFixture.platformRoutes(),
+            TenantMailRoutingFixture.unusedRelay());
+
+    assertThatThrownBy(
+            () ->
+                service.send(
+                    "to@example.org",
+                    "s",
+                    "b",
+                    "https://app.example.org/invite?token=t",
+                    null,
+                    null,
+                    PLATFORM_INVITE))
+        .isInstanceOfSatisfying(
+            SmtpSendException.class,
+            exception -> {
+              assertThat(exception.getCategory())
+                  .isEqualTo(SmtpSendException.Category.DATA_CONTROLLER_NOT_ENTERED);
+              assertThat(exception.isConfirmedNotSent()).isTrue();
+              assertThat(exception)
+                  .hasCauseInstanceOf(
+                      de.caritas.cob.userservice.api.service.email.DataControllerMissingException
+                          .class);
+            });
+    verifyNoInteractions(inviteMailTransport);
+  }
 }

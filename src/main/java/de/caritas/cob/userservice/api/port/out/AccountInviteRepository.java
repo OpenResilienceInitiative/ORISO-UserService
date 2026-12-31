@@ -214,12 +214,13 @@ public interface AccountInviteRepository
 
   /**
    * Marks a settled invite as deleted by an admin (ORISO-Admin#1522); 0 when it is already marked
-   * or no longer settled. Only the mark is written, so a concurrent writer's fields stay intact.
+   * or no longer settled. Only the mark is written, so a concurrent writer's fields stay intact and
+   * the 90 days until the purge, which the invite mail promises (#1029), do not start again.
    */
   @Modifying(clearAutomatically = true, flushAutomatically = true)
   @Query(
       "UPDATE AccountInvite i SET i.deletionRequestedAt = :now,"
-          + " i.deletionRequestedByUserId = :requestedByUserId, i.updateDate = :now"
+          + " i.deletionRequestedByUserId = :requestedByUserId"
           + " WHERE i.id = :id AND i.deletionRequestedAt IS NULL AND i.status IN :settled")
   int markForDeletion(
       @Param("id") Long id,

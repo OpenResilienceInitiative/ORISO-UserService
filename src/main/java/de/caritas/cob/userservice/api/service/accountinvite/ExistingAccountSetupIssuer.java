@@ -8,6 +8,7 @@ import de.caritas.cob.userservice.api.exception.SmtpSendException;
 import de.caritas.cob.userservice.api.exception.httpresponses.BadRequestException;
 import de.caritas.cob.userservice.api.exception.httpresponses.ConflictException;
 import de.caritas.cob.userservice.api.exception.httpresponses.NotFoundException;
+import de.caritas.cob.userservice.api.exception.httpresponses.customheader.HttpStatusExceptionReason;
 import de.caritas.cob.userservice.api.helper.AuthenticatedUser;
 import de.caritas.cob.userservice.api.model.AccountInvite;
 import de.caritas.cob.userservice.api.model.Admin;
@@ -18,6 +19,7 @@ import de.caritas.cob.userservice.api.port.out.ConsultantRepository;
 import de.caritas.cob.userservice.api.port.out.InviteEmailDeliveryRepository;
 import de.caritas.cob.userservice.api.service.accountinvite.mail.InviteMailDispatchService;
 import de.caritas.cob.userservice.api.service.accountinvite.mail.InviteMailOrigin;
+import de.caritas.cob.userservice.api.service.email.DataControllerMissingException;
 import de.caritas.cob.userservice.api.service.email.OrisoEmailRenderer;
 import de.caritas.cob.userservice.api.service.email.OrisoEmailRenderer.RenderedEmail;
 import de.caritas.cob.userservice.api.service.email.TenantEmailBrandValues;
@@ -157,6 +159,15 @@ public class ExistingAccountSetupIssuer {
           null);
       invite.setStatus(AccountInviteStatus.EMAIL_SENT);
       return invite;
+    } catch (DataControllerMissingException noController) {
+      // US#1029: konto-einrichten carries the data-protection notice, which must name a controller.
+      // Missing master data is something the operator enters in the Admin, not a server fault: the
+      // account stays, the setup row is a named DRAFT to resend afterwards, and the Admin gets 409.
+      String reason = HttpStatusExceptionReason.DATA_CONTROLLER_NOT_ENTERED.name();
+      recordFailure(invite.getId(), identity.email(), reason, true);
+      throw new ConflictException(
+          "Account exists but its setup mail was not sent: " + noController.getMessage(),
+          HttpStatusExceptionReason.DATA_CONTROLLER_NOT_ENTERED);
     } catch (SmtpSendException failure) {
       recordFailure(
           invite.getId(),

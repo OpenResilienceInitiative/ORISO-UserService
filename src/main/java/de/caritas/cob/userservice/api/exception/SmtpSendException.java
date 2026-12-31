@@ -5,7 +5,7 @@ package de.caritas.cob.userservice.api.exception;
  * configuration required to do so is unavailable). Mirrors the strict contract established in
  * ConsultingTypeService (TEN-INV-U5): callers must never report success when this is thrown. A
  * caller with a committed deduplication claim may need to retain it when delivery is uncertain.
- * Mapped to 502 Bad Gateway.
+ * Mapped to 502 Bad Gateway, except {@link Category#DATA_CONTROLLER_NOT_ENTERED} (409 Conflict).
  *
  * <p>#1006: each instance carries a coarse {@link Category}. Only the category reaches the API
  * response body (information-poor per the repository error contract); the detailed message stays in
@@ -25,7 +25,14 @@ public class SmtpSendException extends RuntimeException {
     /** No usable SMTP credentials could be resolved. */
     SMTP_CREDENTIALS_MISSING,
     /** The SMTP server rejected or never confirmed the handover. */
-    SMTP_TRANSPORT_FAILED
+    SMTP_TRANSPORT_FAILED,
+    /**
+     * US#1029: not a transport fault. The invitation's data-protection notice names no controller,
+     * because neither a sender organisation nor the platform operator is entered in the Admin
+     * (Dokument-Stammdaten). Always confirmed not sent; the API answers 409 with X-Reason {@code
+     * DATA_CONTROLLER_NOT_ENTERED} instead of 502.
+     */
+    DATA_CONTROLLER_NOT_ENTERED
   }
 
   /** What is known about delivery when the failure surfaced. */
