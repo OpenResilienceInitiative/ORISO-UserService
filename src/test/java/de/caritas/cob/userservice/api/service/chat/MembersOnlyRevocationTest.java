@@ -12,11 +12,13 @@ import static org.mockito.Mockito.when;
 import de.caritas.cob.userservice.api.exception.httpresponses.CustomValidationHttpStatusException;
 import de.caritas.cob.userservice.api.exception.httpresponses.customheader.HttpStatusExceptionReason;
 import de.caritas.cob.userservice.api.model.Chat;
+import de.caritas.cob.userservice.api.model.ChatMatrixRoom;
 import de.caritas.cob.userservice.api.model.Consultant;
 import de.caritas.cob.userservice.api.model.GroupChatParticipant;
 import de.caritas.cob.userservice.api.model.GroupChatParticipant.ParticipantRole;
 import de.caritas.cob.userservice.api.model.Session;
 import de.caritas.cob.userservice.api.model.SessionSupervisor;
+import de.caritas.cob.userservice.api.port.out.ChatMatrixRoomRepository;
 import de.caritas.cob.userservice.api.port.out.ConsultantRepository;
 import de.caritas.cob.userservice.api.port.out.GroupChatParticipantRepository;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
@@ -48,6 +50,7 @@ class MembersOnlyRevocationTest {
       mock(de.caritas.cob.userservice.api.service.matrix.CallIdentityErasure.class);
   private final TeamDiscussionRoomCleanupService roomCleanup =
       mock(TeamDiscussionRoomCleanupService.class);
+  private final ChatMatrixRoomRepository recordedRooms = mock(ChatMatrixRoomRepository.class);
   private final MembersOnlyRevocation revocation =
       new MembersOnlyRevocation(
           sessions,
@@ -56,7 +59,7 @@ class MembersOnlyRevocationTest {
           supervisions,
           membership,
           chats,
-          mock(de.caritas.cob.userservice.api.port.out.ChatMatrixRoomRepository.class),
+          recordedRooms,
           shutdown,
           moderatorPower,
           callErasure,
@@ -256,6 +259,33 @@ class MembersOnlyRevocationTest {
 
     verify(roomCleanup).purgeAfterCommit(9L, "!side:oriso");
     org.mockito.Mockito.verifyNoMoreInteractions(roomCleanup);
+  }
+
+  /** A participation's number can be the technical session of quite another chat. */
+  @Test
+  void theTechnicalSessionInARoomRecordedForAnotherSeriesStaysAsItIs() {
+    var otherSeries = mock(Chat.class);
+    when(otherSeries.getId()).thenReturn(6L);
+    when(recordedRooms.findByRoomId("!other:oriso"))
+        .thenReturn(Optional.of(new ChatMatrixRoom("!other:oriso", otherSeries, 0, 7L)));
+    session.setId(9L);
+    session.setMatrixRoomId("!other:oriso");
+    session.setStatus(Session.SessionStatus.IN_PROGRESS);
+    var supervision = supervisionInSideRoom("!side:oriso", "@creator:oriso");
+    when(supervisions.findBySessionId(9L)).thenReturn(List.of(supervision));
+    when(supervisions.findBySessionIdAndIsActiveTrue(9L)).thenReturn(List.of(supervision));
+    when(supervisions.findBySessionIdAndSupervisorConsultantIdAndIsActiveTrue(9L, "creator"))
+        .thenReturn(Optional.of(supervision));
+
+    revocation.revokeAccessOf(chat, participant("creator", ParticipantRole.CO_MODERATOR));
+    revocation.retireCaseOf(chat);
+
+    assertThat(session.getConsultant()).isSameAs(creator);
+    assertThat(session.getStatus()).isEqualTo(Session.SessionStatus.IN_PROGRESS);
+    assertThat(supervision.getIsActive()).isTrue();
+    verify(sessions, never()).save(any());
+    verify(supervisions, never()).save(any());
+    verifyNoInteractions(membership, roomCleanup);
   }
 
   @Test

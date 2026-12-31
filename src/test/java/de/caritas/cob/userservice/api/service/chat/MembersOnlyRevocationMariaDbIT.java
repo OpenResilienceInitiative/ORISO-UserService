@@ -91,21 +91,7 @@ class MembersOnlyRevocationMariaDbIT {
     TenantContext.setCurrentTenant(TenantContext.TECHNICAL_TENANT_ID);
     consultants.save(consultant(OWNER));
     consultants.save(consultant(COLLEAGUE));
-    chat =
-        chats.save(
-            Chat.builder()
-                .topic("Appointment")
-                .consultingTypeId(1)
-                .initialStartDate(NOW)
-                .startDate(NOW)
-                .duration(60)
-                .membersOnly(true)
-                .conversationType(ConversationType.SELF_HELP)
-                .matrixRoomId(ROOM)
-                .chatOwner(consultants.findById(OWNER).orElseThrow())
-                .createDate(NOW)
-                .updateDate(NOW)
-                .build());
+    chat = series(ROOM);
     revocation =
         new MembersOnlyRevocation(
             sessions,
@@ -190,12 +176,72 @@ class MembersOnlyRevocationMariaDbIT {
     assertThat(technical.getStatus()).isEqualTo(DONE);
   }
 
+  /** The room of another chat's earlier date, on record for that chat. */
+  @Test
+  void theTechnicalSessionInARoomRecordedForAnotherSeriesStaysAsItIs() {
+    var other = series("!other-current-2067:test");
+    chatRooms.save(new ChatMatrixRoom("!other-earlier-2067:test", other, 0, 7L));
+    var technical = session("group-chat-system-2067", "!other-earlier-2067:test");
+    var supervision = supervision(technical);
+    participation(technical.getId(), OWNER, ParticipantRole.OWNER);
+    var leaving = participation(technical.getId(), COLLEAGUE, ParticipantRole.PARTICIPANT);
+
+    revocation.revokeAccessOf(chat, leaving);
+    revocation.handOverAfterVerifiedGroupDeparture(chat, leaving);
+
+    assertThat(technical.getConsultant().getId()).isEqualTo(COLLEAGUE);
+    assertThat(supervision.getIsActive()).isTrue();
+
+    revocation.retireCaseOf(chat);
+
+    assertThat(technical.getStatus()).isEqualTo(IN_PROGRESS);
+    assertThat(technical.getConsultant().getId()).isEqualTo(COLLEAGUE);
+    assertThat(supervision.getIsActive()).isTrue();
+    assertThat(supervision.getRemovedDate()).isNull();
+    verifyNoInteractions(roomCleanup);
+  }
+
+  /** Both rows carry the session's number; only the group next to the session has members in it. */
+  @Test
+  void onlyTheGroupsParticipationCountsNextToAnAppointmentRoomsOnTheSameSession() {
+    chat.setAppointmentRoom(true);
+    chats.save(chat);
+    var group = series("!group-2067:test");
+    var technical = session("group-chat-system-2067", "!group-2067:test");
+    participation(technical.getId(), COLLEAGUE, ParticipantRole.OWNER);
+    var member = participation(group, technical.getId(), OWNER, ParticipantRole.OWNER);
+
+    assertThat(participants.findByChatId(technical.getId())).containsExactly(member);
+  }
+
+  private Chat series(String room) {
+    return chats.save(
+        Chat.builder()
+            .topic("Appointment")
+            .consultingTypeId(1)
+            .initialStartDate(NOW)
+            .startDate(NOW)
+            .duration(60)
+            .membersOnly(true)
+            .conversationType(ConversationType.SELF_HELP)
+            .matrixRoomId(room)
+            .chatOwner(consultants.findById(OWNER).orElseThrow())
+            .createDate(NOW)
+            .updateDate(NOW)
+            .build());
+  }
+
   private GroupChatParticipant participation(
       Long chatIdColumn, String consultantId, ParticipantRole role) {
+    return participation(chat, chatIdColumn, consultantId, role);
+  }
+
+  private GroupChatParticipant participation(
+      Chat series, Long chatIdColumn, String consultantId, ParticipantRole role) {
     return participants.save(
         GroupChatParticipant.builder()
             .chatId(chatIdColumn)
-            .seriesId(chat.getId())
+            .seriesId(series.getId())
             .consultantId(consultantId)
             .role(role)
             .build());
