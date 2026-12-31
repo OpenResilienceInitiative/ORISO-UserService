@@ -11,9 +11,11 @@ import de.caritas.cob.userservice.api.admin.service.agency.AgencyAdviceSeekerUnl
 import de.caritas.cob.userservice.api.admin.service.agency.AgencyAdviceSeekerUnlinker.OnlyHere;
 import de.caritas.cob.userservice.api.admin.service.agency.AgencyAdviceSeekerUnlinker.Outcome;
 import de.caritas.cob.userservice.api.config.JpaAuditingConfiguration;
+import de.caritas.cob.userservice.api.model.Consultant;
 import de.caritas.cob.userservice.api.model.Session;
 import de.caritas.cob.userservice.api.model.User;
 import de.caritas.cob.userservice.api.model.UserAgency;
+import de.caritas.cob.userservice.api.port.out.ConsultantRepository;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
 import de.caritas.cob.userservice.api.port.out.UserAgencyRepository;
 import de.caritas.cob.userservice.api.port.out.UserRepository;
@@ -29,6 +31,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
 import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
 import org.springframework.context.annotation.Import;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
@@ -83,6 +86,8 @@ class AgencyAdviceSeekerUnlinkerConcurrencyIT {
   @Autowired private SessionRepository sessionRepository;
   @Autowired private UserAgencyRepository userAgencyRepository;
   @Autowired private PlatformTransactionManager transactionManager;
+  @Autowired private ConsultantRepository consultantRepository;
+  @Autowired private JdbcTemplate jdbc;
 
   private final List<String> created = new java.util.ArrayList<>();
   private final List<Long> createdSessions = new java.util.ArrayList<>();
@@ -146,6 +151,41 @@ class AgencyAdviceSeekerUnlinkerConcurrencyIT {
         .containsExactly(AGENCY);
   }
 
+  /** ORISO-Frontend#3066: the centre goes before its Träger, so it has to know the group too. */
+  @Test
+  void unlink_Should_keepTheAccount_When_thePersonIsInAGroupOfAnotherTenant() {
+    var userId = adviceSeeker();
+    var here = session(userId, AGENCY);
+    var owner = UUID.randomUUID().toString();
+    try {
+      consultantRepository.save(counsellorOf(owner, TENANT + 1));
+      jdbc.update(
+          "INSERT INTO chat (id, topic, initial_start_date, start_date, duration, is_repetitive,"
+              + " repeat_count, current_occurrence_index, timezone, modality, is_active,"
+              + " members_only, appointment_room, guest_account_mode, conversation_type,"
+              + " invite_token, consultant_id_owner, create_date, update_date)"
+              + " VALUES (?, 'Group', ?, ?, 60, false, 1, 0, 'UTC', 'TEXT', false, false, false,"
+              + " 'GUEST_CHOOSES', 'SELF_HELP', ?, ?, ?, ?)",
+          AGENCY,
+          NOW,
+          NOW,
+          "invite-token-" + AGENCY,
+          owner,
+          NOW,
+          NOW);
+      jdbc.update(
+          "INSERT INTO user_chat (id, user_id, chat_id) VALUES (?, ?, ?)", AGENCY, userId, AGENCY);
+
+      assertThat(unlinker(new CountDownLatch(0)).unlink(userId, AGENCY, OWNER, NOW))
+          .isEqualTo(new Kept(1));
+      assertThat(sessionRepository.findById(here).orElseThrow().getDeleteDate()).isEqualTo(NOW);
+    } finally {
+      jdbc.update("DELETE FROM user_chat WHERE id = ?", AGENCY);
+      jdbc.update("DELETE FROM chat WHERE id = ?", AGENCY);
+      consultantRepository.deleteById(owner);
+    }
+  }
+
   /** Both deletions decide at once; returns the agency that found the advice seeker only there. */
   private long runConcurrently(String userId) throws Exception {
     // Each side waits, after asking whether the advice seeker is linked elsewhere, until the
@@ -187,6 +227,24 @@ class AgencyAdviceSeekerUnlinkerConcurrencyIT {
         .hasActiveSessionOutsideAgency(any(), any());
     return new AgencyAdviceSeekerUnlinker(
         userRepository, sessions, userAgencyRepository, transactionManager);
+  }
+
+  private static Consultant counsellorOf(String id, long tenantId) {
+    var counsellor = new Consultant();
+    counsellor.setId(id);
+    counsellor.setUsername("enc." + id);
+    counsellor.setFirstName("Group");
+    counsellor.setLastName("Owner");
+    counsellor.setEmail(id + "@example.org");
+    counsellor.setTenantId(tenantId);
+    counsellor.setLanguageCode(LanguageCode.de);
+    counsellor.setEncourage2fa(false);
+    counsellor.setMagicLinkLoginEnabled(false);
+    counsellor.setNotifyEnquiriesRepeating(false);
+    counsellor.setNotifyNewChatMessageFromAdviceSeeker(false);
+    counsellor.setCreateDate(NOW);
+    counsellor.setUpdateDate(NOW);
+    return counsellor;
   }
 
   private String adviceSeeker() {

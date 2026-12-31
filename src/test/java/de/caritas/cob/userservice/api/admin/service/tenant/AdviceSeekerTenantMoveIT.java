@@ -15,15 +15,26 @@ import static org.mockito.Mockito.when;
 import com.neovisionaries.i18n.LanguageCode;
 import de.caritas.cob.userservice.api.adapters.web.dto.AgencyDTO;
 import de.caritas.cob.userservice.api.config.JpaAuditingConfiguration;
+import de.caritas.cob.userservice.api.facade.AssignChatFacade;
+import de.caritas.cob.userservice.api.helper.AuthenticatedUser;
+import de.caritas.cob.userservice.api.model.Chat;
 import de.caritas.cob.userservice.api.model.Session;
 import de.caritas.cob.userservice.api.model.Session.SessionStatus;
 import de.caritas.cob.userservice.api.model.User;
 import de.caritas.cob.userservice.api.model.UserAgency;
+import de.caritas.cob.userservice.api.model.UserChat;
+import de.caritas.cob.userservice.api.port.out.ChatRepository;
 import de.caritas.cob.userservice.api.port.out.IdentityTenantUpdater;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
 import de.caritas.cob.userservice.api.port.out.UserAgencyRepository;
+import de.caritas.cob.userservice.api.port.out.UserChatRepository;
 import de.caritas.cob.userservice.api.port.out.UserRepository;
+import de.caritas.cob.userservice.api.service.ChatService;
 import de.caritas.cob.userservice.api.service.agency.AgencyService;
+import de.caritas.cob.userservice.api.service.chat.GroupCounsellingDpaPolicy;
+import de.caritas.cob.userservice.api.service.chat.MembersOnlyChatAccess;
+import de.caritas.cob.userservice.api.service.notification.GroupAppointmentSeriesEventProducer;
+import de.caritas.cob.userservice.api.service.user.UserService;
 import java.time.Clock;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
@@ -49,7 +60,7 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 @DataJpaTest
 @ActiveProfiles("testing")
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
-@Import({JpaAuditingConfiguration.class, AdviceSeekerTenantMove.class})
+@Import({JpaAuditingConfiguration.class, AdviceSeekerTenantMove.class, AssignChatFacade.class})
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
 class AdviceSeekerTenantMoveIT {
 
@@ -63,9 +74,17 @@ class AdviceSeekerTenantMoveIT {
   @Autowired private SessionRepository sessions;
   @Autowired private UserAgencyRepository memberships;
   @Autowired private JdbcTemplate jdbc;
+  @Autowired private AssignChatFacade joining;
+  @Autowired private ChatRepository chats;
+  @Autowired private UserChatRepository participations;
 
   @MockitoBean private AgencyService agencies;
   @MockitoBean private IdentityTenantUpdater identity;
+  @MockitoBean private ChatService chatService;
+  @MockitoBean private UserService userService;
+  @MockitoBean private GroupCounsellingDpaPolicy dpaPolicy;
+  @MockitoBean private GroupAppointmentSeriesEventProducer appointmentEvents;
+  @MockitoBean private MembersOnlyChatAccess membersOnlyChatAccess;
   @TestBean private Clock clock;
 
   static Clock clock() {
@@ -74,9 +93,20 @@ class AdviceSeekerTenantMoveIT {
 
   private final List<String> createdUsers = new ArrayList<>();
   private final List<Long> createdSessions = new ArrayList<>();
+  private final List<Long> createdGroups = new ArrayList<>();
+  private String groupOwner;
+  private Long tenantOfGroupOwner;
 
   @AfterEach
   void cleanUp() {
+    createdGroups.forEach(id -> jdbc.update("DELETE FROM user_chat WHERE chat_id = ?", id));
+    createdGroups.forEach(id -> jdbc.update("DELETE FROM chat WHERE id = ?", id));
+    if (groupOwner != null) {
+      jdbc.update(
+          "UPDATE consultant SET tenant_id = ? WHERE consultant_id = ?",
+          tenantOfGroupOwner,
+          groupOwner);
+    }
     sessions.deleteAllById(createdSessions);
     memberships.deleteAll(memberships.findByUserUserIdIn(createdUsers));
     users.deleteAllById(createdUsers);
@@ -240,6 +270,90 @@ class AdviceSeekerTenantMoveIT {
     var order = inOrder(identity);
     order.verify(identity).updateTenant(anna, OTHER);
     order.verify(identity).updateTenant(anna, DELETED);
+  }
+
+  /**
+   * Decided on ORISO-Frontend#3066: a self-help group at another Träger counts like counselling.
+   */
+  @Test
+  void aSelfHelpGroupJoinedByInviteLinkAtAnotherTraegerKeepsTheAccount() {
+    var anna = adviceSeeker();
+    var here = session(anna, DELETED, LONG_AGO);
+    var group = groupOf(OTHER);
+    joinByInviteLink(anna, group);
+    assertThat(memberships.findByUserUserIdIn(List.of(anna))).isEmpty();
+
+    assertThat(move.moveAwayFrom(anna, DELETED)).isTrue();
+
+    assertThat(tenantOf(anna)).isEqualTo(OTHER);
+    assertThat(users.findById(anna).orElseThrow().getDeleteDate()).isNull();
+    assertThat(isMarked(here)).isTrue();
+    verify(identity).updateTenant(anna, OTHER);
+    // The group reads who takes part from here, not from a centre.
+    assertThat(chats.findJoinedByUserId(anna)).extracting(Chat::getId).containsExactly(group);
+  }
+
+  @Test
+  void counsellingElsewhereDecidesBeforeAGroup() {
+    var anna = adviceSeeker();
+    session(anna, NEWEST, LONG_AGO);
+    joinByInviteLink(anna, groupOf(OTHER));
+
+    assertThat(move.moveAwayFrom(anna, DELETED)).isTrue();
+
+    assertThat(tenantOf(anna)).isEqualTo(NEWEST);
+  }
+
+  @Test
+  void aGroupOfTheDeletedTraegerDoesNotKeepTheAccount() {
+    var anna = adviceSeeker();
+    joinByInviteLink(anna, groupOf(DELETED));
+
+    assertThat(move.moveAwayFrom(anna, DELETED)).isFalse();
+
+    assertThat(tenantOf(anna)).isEqualTo(DELETED);
+  }
+
+  @Test
+  void aGroupThatIsBeingDeletedDoesNotKeepTheAccount() {
+    var anna = adviceSeeker();
+    var group = groupOf(OTHER);
+    joinByInviteLink(anna, group);
+    jdbc.update("UPDATE chat SET deletion_due_at = ? WHERE id = ?", LONG_AGO, group);
+
+    assertThat(move.moveAwayFrom(anna, DELETED)).isFalse();
+  }
+
+  private void joinByInviteLink(String userId, Long groupId) {
+    when(chatService.getChat(groupId)).thenAnswer(call -> chats.findById(groupId));
+    when(chatService.saveUserChatRelation(any()))
+        .thenAnswer(call -> participations.save(call.<UserChat>getArgument(0)));
+    when(userService.getUserViaAuthenticatedUser(any())).thenAnswer(call -> users.findById(userId));
+    joining.assignChat(groupId, "invite-token", new AuthenticatedUser());
+  }
+
+  private Long groupOf(long tenantId) {
+    groupOwner = jdbc.queryForObject("SELECT MIN(consultant_id) FROM consultant", String.class);
+    tenantOfGroupOwner =
+        jdbc.queryForObject(
+            "SELECT tenant_id FROM consultant WHERE consultant_id = ?", Long.class, groupOwner);
+    jdbc.update(
+        "UPDATE consultant SET tenant_id = ? WHERE consultant_id = ?", tenantId, groupOwner);
+    var id = 990_201L;
+    createdGroups.add(id);
+    jdbc.update(
+        "INSERT INTO chat (id, topic, initial_start_date, start_date, duration, is_repetitive,"
+            + " repeat_count, current_occurrence_index, timezone, modality, is_active,"
+            + " members_only, appointment_room, guest_account_mode, conversation_type,"
+            + " invite_token, consultant_id_owner)"
+            + " VALUES (?, 'Group', ?, ?, 60, false, 1, 0, 'UTC', 'TEXT', false, false, false,"
+            + " 'GUEST_CHOOSES', 'SELF_HELP', ?, ?)",
+        id,
+        LONG_AGO,
+        LONG_AGO,
+        "invite-token",
+        groupOwner);
+    return id;
   }
 
   /** ORISO-UserService#2046 review: the centre's own cascade missed these conversations. */

@@ -4,6 +4,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import com.neovisionaries.i18n.LanguageCode;
 import de.caritas.cob.userservice.api.config.JpaAuditingConfiguration;
+import de.caritas.cob.userservice.api.model.Chat;
+import de.caritas.cob.userservice.api.model.ChatAgency;
 import de.caritas.cob.userservice.api.model.Consultant;
 import de.caritas.cob.userservice.api.model.ConsultantAgency;
 import de.caritas.cob.userservice.api.model.DraftMessage;
@@ -11,6 +13,7 @@ import de.caritas.cob.userservice.api.model.Session;
 import de.caritas.cob.userservice.api.model.Session.SessionStatus;
 import de.caritas.cob.userservice.api.model.User;
 import de.caritas.cob.userservice.api.model.UserAgency;
+import de.caritas.cob.userservice.api.model.UserChat;
 import jakarta.persistence.EntityManager;
 import java.time.LocalDateTime;
 import java.util.UUID;
@@ -39,6 +42,7 @@ class AgencyDeletionQueriesIT {
 
   @Autowired private SessionRepository sessionRepository;
   @Autowired private UserRepository userRepository;
+  @Autowired private ChatRepository chatRepository;
   @Autowired private UserAgencyRepository userAgencyRepository;
   @Autowired private ConsultantRepository consultantRepository;
   @Autowired private ConsultantAgencyRepository consultantAgencyRepository;
@@ -196,6 +200,53 @@ class AgencyDeletionQueriesIT {
         .isEqualTo(2L);
   }
 
+  /** The centre may be marked already, so the group chat is found by its owner's Träger. */
+  @Test
+  void findCentreChatsOfTenant_Should_findTheGroupChatsOfTheTenantsCentresOnly() {
+    var owner = counsellor();
+    owner.setTenantId(TENANT);
+    var atACentre = group(owner);
+    entityManager.persist(new ChatAgency(atACentre, AGENCY));
+    entityManager.persist(new ChatAgency(atACentre, OTHER_AGENCY));
+    group(owner);
+    entityManager.flush();
+    entityManager.clear();
+
+    var found = chatRepository.findCentreChatsOfTenant(TENANT);
+
+    assertThat(found).extracting(Chat::getId).containsExactly(atACentre.getId());
+    assertThat(found.getFirst().getChatAgencies())
+        .extracting(ChatAgency::getAgencyId)
+        .containsExactlyInAnyOrder(AGENCY, OTHER_AGENCY);
+    assertThat(chatRepository.findCentreChatsOfTenant(TENANT + 1)).isEmpty();
+  }
+
+  /** Decided on ORISO-Frontend#3066: a group with another Träger keeps the account as well. */
+  @Test
+  void previewCounts_Should_keepTheAccountOfSomebodyInAGroupOfAnotherTenant() {
+    // Before: 2 only here, 2 sessions of those who also belong elsewhere.
+    var inAGroupElsewhere = asker();
+    session(inAGroupElsewhere, AGENCY, SessionStatus.IN_PROGRESS, null);
+    var owner = counsellor();
+    owner.setTenantId(TENANT + 1);
+    var group = group(owner);
+    entityManager.persist(UserChat.builder().user(inAGroupElsewhere).chat(group).build());
+    entityManager.flush();
+
+    assertThat(userRepository.countActiveAdviceSeekersOnlyInAgency(AGENCY, TENANT, null))
+        .isEqualTo(2L);
+    assertThat(sessionRepository.countSessionsOfKeptAdviceSeekers(AGENCY, TENANT, null))
+        .isEqualTo(3L);
+
+    // A group of the centre's own Träger goes with it or stays with it; it decides nothing here.
+    owner.setTenantId(TENANT);
+    entityManager.flush();
+    assertThat(userRepository.countActiveAdviceSeekersOnlyInAgency(AGENCY, TENANT, null))
+        .isEqualTo(3L);
+    assertThat(sessionRepository.countSessionsOfKeptAdviceSeekers(AGENCY, TENANT, null))
+        .isEqualTo(2L);
+  }
+
   /**
    * AgencyService does not say whose Beratungsstelle it is: only the caller's accounts and sessions
    * count, and another Träger's session here keeps the account as one elsewhere does.
@@ -350,6 +401,19 @@ class AgencyDeletionQueriesIT {
     relation.setAgencyId(agencyId);
     relation.setTenantId(TENANT);
     entityManager.persist(relation);
+  }
+
+  private Chat group(Consultant owner) {
+    var group =
+        Chat.builder()
+            .topic("Group")
+            .initialStartDate(NOW)
+            .startDate(NOW)
+            .duration(60)
+            .chatOwner(owner)
+            .build();
+    entityManager.persist(group);
+    return group;
   }
 
   private SessionStatus status(Session session) {

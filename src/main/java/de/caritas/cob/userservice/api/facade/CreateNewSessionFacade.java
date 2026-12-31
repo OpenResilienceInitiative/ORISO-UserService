@@ -14,8 +14,10 @@ import de.caritas.cob.userservice.api.exception.httpresponses.BadRequestExceptio
 import de.caritas.cob.userservice.api.manager.consultingtype.ConsultingTypeManager;
 import de.caritas.cob.userservice.api.model.NewSessionValidationConstraint;
 import de.caritas.cob.userservice.api.model.User;
+import de.caritas.cob.userservice.api.model.UserAgency;
 import de.caritas.cob.userservice.consultingtypeservice.generated.web.model.ExtendedConsultingTypeResponseDTO;
 import java.util.List;
+import java.util.Optional;
 import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -117,21 +119,26 @@ public class CreateNewSessionFacade {
           extendedConsultingTypeResponseDTO);
     }
 
-    var sessionId =
-        createSessionFacade.createUserSession(
-            convertToUserDTO(userRegistrationDTO),
-            user,
-            extendedConsultingTypeResponseDTO,
-            validationConstraints);
-
+    // The membership goes first: if it cannot be saved, no session is left to block the next
+    // attempt. If the session is refused, a membership made here is taken back.
     var groupChat = extendedConsultingTypeResponseDTO.getGroupChat();
-    if (nonNull(groupChat) && isTrue(groupChat.getIsGroupChat())) {
-      // After the session, whose checks may refuse the centre: a refusal leaves no membership.
-      createUserChatRelationFacade.initializeUserChatAgencyRelation(
-          convertToUserDTO(userRegistrationDTO), user);
+    Optional<UserAgency> newMembership =
+        nonNull(groupChat) && isTrue(groupChat.getIsGroupChat())
+            ? createUserChatRelationFacade.initializeUserChatAgencyRelation(
+                convertToUserDTO(userRegistrationDTO), user)
+            : Optional.empty();
+    try {
+      var sessionId =
+          createSessionFacade.createUserSession(
+              convertToUserDTO(userRegistrationDTO),
+              user,
+              extendedConsultingTypeResponseDTO,
+              validationConstraints);
+      return new NewRegistrationResponseDto().sessionId(sessionId).status(HttpStatus.CREATED);
+    } catch (RuntimeException refused) {
+      newMembership.ifPresent(createUserChatRelationFacade::withdraw);
+      throw refused;
     }
-
-    return new NewRegistrationResponseDto().sessionId(sessionId).status(HttpStatus.CREATED);
   }
 
   private UserDTO convertToUserDTO(UserRegistrationDTO userRegistrationDTO) {
