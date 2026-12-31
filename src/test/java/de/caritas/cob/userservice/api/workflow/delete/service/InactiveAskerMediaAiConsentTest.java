@@ -3,6 +3,7 @@ package de.caritas.cob.userservice.api.workflow.delete.service;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -93,6 +94,24 @@ class InactiveAskerMediaAiConsentTest {
     verify(consents).execute(any());
     verify(context.getBean(DeleteKeycloakAskerAction.class), never()).execute(any());
     verify(context.getBean(DeleteDatabaseAskerAction.class), never()).execute(any());
+  }
+
+  @Test
+  void theDeletionIsAnnouncedEvenWhenTheSecondConsentCleanupFails() {
+    doNothing()
+        .doAnswer(
+            call -> {
+              call.<AskerDeletionWorkflowDTO>getArgument(0)
+                  .getDeletionWorkflowErrors()
+                  .add(DeletionWorkflowError.builder().identifier("inactive-1").build());
+              return null;
+            })
+        .when(context.getBean(DeleteAskerMediaAiConsentsAction.class))
+        .execute(any());
+
+    assertThat(delete()).as("the failure is still reported, so it is retried").hasSize(1);
+
+    verify(context.getBean(PublishAskerDeletedEventAction.class)).execute(any());
   }
 
   private List<DeletionWorkflowError> delete() {

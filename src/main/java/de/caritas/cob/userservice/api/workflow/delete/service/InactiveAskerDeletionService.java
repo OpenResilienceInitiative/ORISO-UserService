@@ -51,12 +51,13 @@ public class InactiveAskerDeletionService {
                 DeleteAskerMediaAiConsentsAction.class,
                 DeleteKeycloakAskerAction.class,
                 DeleteDatabaseAskerAction.class,
-                // Again: this path does not mark the account first, so the person could consent
-                // once
-                // more until the row was gone. Without the row a consent is refused.
-                DeleteAskerMediaAiConsentsAction.class,
-                // Last: announces user.deleted to add-ons (ADR-034) once the row is gone.
-                PublishAskerDeletedEventAction.class);
+                // Announces user.deleted to add-ons (ADR-034) once the row is gone. Before the
+                // second consent cleanup: a retry finds no row and would never announce it.
+                PublishAskerDeletedEventAction.class,
+                // Again: the account is not marked first here, so the person could consent once
+                // more until the row was gone. Without the row a consent is refused. If this
+                // fails, the retry without a row removes the consents.
+                DeleteAskerMediaAiConsentsAction.class);
     for (var step : steps) {
       actions
           .buildContainerForType(AskerDeletionWorkflowDTO.class)
