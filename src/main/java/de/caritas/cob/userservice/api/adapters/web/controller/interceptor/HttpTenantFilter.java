@@ -46,6 +46,7 @@ public class HttpTenantFilter extends OncePerRequestFilter {
               "(/service)?/users/askers/new",
               "(/service)?/users/magic-link/(request|consume)",
               "(/service)?/users/password-reset/(request|confirm)",
+              "(/service)?/users/account/deletion/restore",
               // Token-owned routes enforce operational admission before creating ordinary work;
               // read, existing-account setup and second-factor resume must remain possible.
               "(/service)?/users/account-invites/[^/]+(/(accept|setup|onboarding(/(register|two-factor(/email)?|dpa-forward|dpa-mail-preview))?))?",
