@@ -3,9 +3,7 @@ package de.caritas.cob.userservice.api.service.mediaaiconsent;
 import de.caritas.cob.userservice.api.exception.httpresponses.BadRequestException;
 import de.caritas.cob.userservice.api.model.MediaAiConsent;
 import de.caritas.cob.userservice.api.port.out.MediaAiConsentRepository;
-import java.time.Clock;
-import java.time.Instant;
-import java.time.temporal.ChronoUnit;
+import java.nio.charset.StandardCharsets;
 import java.util.regex.Pattern;
 import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
@@ -30,18 +28,18 @@ public class MediaAiConsentService {
   static final int MAX_ROOM_ID_LENGTH = 255;
 
   /**
-   * {@code !opaque:server} — the server name as host name, IPv4 or bracketed IPv6 literal with an
-   * optional port. From room version 12 on the id is {@code !} and the 43 URL-safe base64
-   * characters of the create event's hash, without a server name.
+   * {@code !opaque:server} — the opaque part may hold any character but the colon (white space and
+   * control characters are refused here), the server name is a host name, IPv4 or bracketed IPv6
+   * literal with an optional port. From room version 12 on the id is {@code !} and the 43 URL-safe
+   * base64 characters of the create event's hash, without a server name.
    */
   private static final Pattern ROOM_ID =
       Pattern.compile(
-          "![A-Za-z0-9._~=+/-]+:(?:[A-Za-z0-9.-]+|\\[[0-9A-Fa-f:.]+\\])(?::[0-9]{1,5})?"
+          "![^:\\s\\p{Cntrl}]+:(?:[A-Za-z0-9.-]+|\\[[0-9A-Fa-f:.]+\\])(?::[0-9]{1,5})?"
               + "|![A-Za-z0-9_-]{43}");
 
   private final @NonNull MediaAiConsentRepository repository;
   private final @NonNull MediaAiConsentStore store;
-  private final @NonNull Clock clock;
 
   /**
    * Upper bound of rooms one person may hold a consent row for. Without a membership check nothing
@@ -61,25 +59,20 @@ public class MediaAiConsentService {
 
   public MediaAiConsentState consent(String userId, String roomId) {
     validate(roomId);
-    return toState(store.consent(userId, roomId, now(), maxRowsPerUser));
+    return toState(store.consent(userId, roomId, maxRowsPerUser));
   }
 
   public MediaAiConsentState revoke(String userId, String roomId) {
     validate(roomId);
     return store
-        .revoke(userId, roomId, now())
+        .revoke(userId, roomId)
         .map(MediaAiConsentService::toState)
         .orElseGet(() -> empty(roomId));
   }
 
-  private Instant now() {
-    // DATETIME(6) keeps microseconds; truncating keeps the answer equal to the stored value.
-    return clock.instant().truncatedTo(ChronoUnit.MICROS);
-  }
-
   static void validate(String roomId) {
     if (roomId == null
-        || roomId.length() > MAX_ROOM_ID_LENGTH
+        || roomId.getBytes(StandardCharsets.UTF_8).length > MAX_ROOM_ID_LENGTH
         || !ROOM_ID.matcher(roomId).matches()) {
       throw new BadRequestException("roomId must be a Matrix room id");
     }

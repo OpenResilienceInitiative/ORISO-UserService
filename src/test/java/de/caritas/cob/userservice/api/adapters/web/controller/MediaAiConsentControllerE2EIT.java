@@ -7,6 +7,8 @@ import static org.hamcrest.Matchers.notNullValue;
 import static org.hamcrest.Matchers.nullValue;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.jwt;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
@@ -27,6 +29,8 @@ import de.caritas.cob.userservice.api.model.Consultant;
 import de.caritas.cob.userservice.api.model.ConsultantStatus;
 import de.caritas.cob.userservice.api.model.User;
 import de.caritas.cob.userservice.api.port.out.ConsultantRepository;
+import de.caritas.cob.userservice.api.port.out.MatrixPictureLookup;
+import de.caritas.cob.userservice.api.port.out.MatrixPictureLookup.SentMessage;
 import de.caritas.cob.userservice.api.port.out.MediaAiConsentRepository;
 import de.caritas.cob.userservice.api.port.out.UserRepository;
 import de.caritas.cob.userservice.api.service.mediaaiconsent.MediaAiConsentStore;
@@ -36,6 +40,9 @@ import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -51,6 +58,8 @@ import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 /**
  * Real-slice regression for the per-room consent to the AI image check (ORISO-Frontend #2976):
@@ -63,6 +72,7 @@ class MediaAiConsentControllerE2EIT {
 
   private static final String PATH = "/users/media-ai-consent";
   private static final String ROOM_PATH = "/users/media-ai-consent/room";
+  private static final String PICTURE_PATH = "/users/media-ai-consent/picture";
   private static final String ROOM = "!AbCdEfGhIjKlMnOpQr:matrix.oriso.example";
   private static final String OTHER_ROOM = "!ZyXwVuTsRqPoNmLkJi:matrix.oriso.example";
   private static final String CSRF_HEADER = "X-CSRF-Token";
@@ -79,6 +89,8 @@ class MediaAiConsentControllerE2EIT {
 
   @MockitoBean private AuthenticatedUser authenticatedUser;
   @MockitoSpyBean private MatrixSynapseService matrix;
+  @MockitoBean private MatrixPictureLookup pictures;
+  @Autowired private PlatformTransactionManager transactions;
 
   @BeforeEach
   void setUp() {
@@ -93,7 +105,11 @@ class MediaAiConsentControllerE2EIT {
             "going-1")
         .forEach(id -> users.save(asker(id)));
     consultants.save(counsellor("consultant-1"));
-    doReturn(Optional.of(List.of(ROOM))).when(matrix).findJoinedRoomsForMatrixUser(anyString());
+    // Every person has rooms of their own, so asking for the wrong person's rooms shows.
+    doReturn(Optional.of(List.of())).when(matrix).findJoinedRoomsForMatrixUser(anyString());
+    inRooms("consultant-1", ROOM);
+    inRooms("asker-1", ROOM);
+    inRooms("asker-2", OTHER_ROOM);
   }
 
   @AfterEach
@@ -119,11 +135,10 @@ class MediaAiConsentControllerE2EIT {
     var going = users.findById("going-1").orElseThrow();
     going.setDeleteDate(LocalDateTime.of(2026, 12, 22, 9, 0));
     users.save(going);
-    var now = Instant.parse("2026-12-22T10:00:00Z");
 
-    assertThatThrownBy(() -> store.consent("going-1", ROOM, now, 10))
+    assertThatThrownBy(() -> store.consent("going-1", ROOM, 10))
         .isInstanceOf(ConflictException.class);
-    assertThatThrownBy(() -> store.consent("gone-1", ROOM, now, 10))
+    assertThatThrownBy(() -> store.consent("gone-1", ROOM, 10))
         .isInstanceOf(ConflictException.class);
 
     assertThat(repository.count()).isZero();
@@ -159,6 +174,107 @@ class MediaAiConsentControllerE2EIT {
     assertThat(answer.get(0).size()).isEqualTo(2);
     assertThat(Instant.parse(answer.get(0).get("consentedAt").asText()))
         .isBeforeOrEqualTo(Instant.now());
+    verify(matrix).findJoinedRoomsForMatrixUser("@consultant-1:matrix.oriso.example");
+  }
+
+  @Test
+  void aForwardedPictureNeedsTheConsentOfThePersonWhoSentTheOriginal() throws Exception {
+    // asker-2 sent the picture in OTHER_ROOM, asker-1 forwarded it to ROOM.
+    when(authenticatedUser.getUserId()).thenReturn("asker-1");
+    consent(AuthorityValue.USER_DEFAULT, ROOM);
+    var sentAt = Instant.now().plusSeconds(60);
+    when(pictures.findMessage("$copy"))
+        .thenReturn(Optional.of(new SentMessage(ROOM, "@asker-1:matrix.oriso.example", sentAt)));
+    when(pictures.findMessage("$original"))
+        .thenReturn(
+            Optional.of(new SentMessage(OTHER_ROOM, "@asker-2:matrix.oriso.example", sentAt)));
+    when(pictures.findUploader("mxc://matrix.oriso.example/pic"))
+        .thenReturn(Optional.of("@asker-2:matrix.oriso.example"));
+
+    when(authenticatedUser.getUserId()).thenReturn("consultant-1");
+    assertPictureCovered(false);
+    when(authenticatedUser.getUserId()).thenReturn("asker-2");
+    consent(AuthorityValue.USER_DEFAULT, OTHER_ROOM);
+    when(authenticatedUser.getUserId()).thenReturn("consultant-1");
+    assertPictureCovered(true);
+    when(authenticatedUser.getUserId()).thenReturn("asker-2");
+    revoke(AuthorityValue.USER_DEFAULT, OTHER_ROOM);
+    when(authenticatedUser.getUserId()).thenReturn("consultant-1");
+    assertPictureCovered(false);
+  }
+
+  @Test
+  void onlyMembersMayAskAboutAPicture() throws Exception {
+    mockMvc.perform(pictureRequest()).andExpect(status().isUnauthorized());
+    when(authenticatedUser.getUserId()).thenReturn("asker-2");
+    mockMvc
+        .perform(authenticated(pictureRequest(), AuthorityValue.USER_DEFAULT))
+        .andExpect(status().isForbidden());
+    mockMvc
+        .perform(authenticated(pictureRequest(), AuthorityValue.STATISTICS_READER))
+        .andExpect(status().isForbidden());
+    verify(pictures, never()).findMessage(anyString());
+  }
+
+  private void assertPictureCovered(boolean covered) throws Exception {
+    mockMvc
+        .perform(authenticated(pictureRequest(), AuthorityValue.CONSULTANT_DEFAULT))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.length()", is(1)))
+        .andExpect(jsonPath("$.covered", is(covered)));
+  }
+
+  private static MockHttpServletRequestBuilder pictureRequest() {
+    return get(PICTURE_PATH)
+        .param("roomId", ROOM)
+        .param("eventId", "$copy")
+        .param("contentUri", "mxc://matrix.oriso.example/pic")
+        .param("originEventId", "$original");
+  }
+
+  @Test
+  void aConsentThatHadToWaitDoesNotStartBeforeARevocationStoredMeanwhile() throws Exception {
+    store.consent("asker-1", ROOM, 10);
+    var waiting =
+        new TransactionTemplate(transactions)
+            .execute(
+                ignored -> {
+                  users.findByUserIdForUpdate("asker-1");
+                  var consent =
+                      CompletableFuture.supplyAsync(() -> store.consent("asker-1", ROOM, 10));
+                  assertThatThrownBy(() -> consent.get(300, TimeUnit.MILLISECONDS))
+                      .isInstanceOf(TimeoutException.class);
+                  repository.revokeActive("asker-1", ROOM, Instant.now());
+                  return consent;
+                });
+    var revokedBefore = Instant.now();
+
+    var renewed = waiting.get(10, TimeUnit.SECONDS);
+
+    assertThat(renewed.getRevokedAt()).isNull();
+    // Sampled before the wait it would be at least 300 ms older.
+    assertThat(renewed.getConsentedAt()).isAfter(revokedBefore.minusMillis(200));
+  }
+
+  @Test
+  void aRevocationWaitsForAConsentOfTheSameAccountAndWorksWhileTheAccountIsGoing()
+      throws Exception {
+    store.consent("going-1", ROOM, 10);
+    var waiting =
+        new TransactionTemplate(transactions)
+            .execute(
+                ignored -> {
+                  var going = users.findByUserIdForUpdate("going-1").orElseThrow();
+                  var revocation =
+                      CompletableFuture.supplyAsync(() -> store.revoke("going-1", ROOM));
+                  assertThatThrownBy(() -> revocation.get(300, TimeUnit.MILLISECONDS))
+                      .isInstanceOf(TimeoutException.class);
+                  going.setDeleteDate(LocalDateTime.of(2026, 12, 22, 9, 0));
+                  users.save(going);
+                  return revocation;
+                });
+
+    assertThat(waiting.get(10, TimeUnit.SECONDS).orElseThrow().getRevokedAt()).isNotNull();
   }
 
   @Test
@@ -166,13 +282,10 @@ class MediaAiConsentControllerE2EIT {
     when(authenticatedUser.getUserId()).thenReturn("asker-1");
     consent(AuthorityValue.USER_DEFAULT, ROOM);
     when(authenticatedUser.getUserId()).thenReturn("asker-2");
-    doReturn(Optional.of(List.of(OTHER_ROOM)))
-        .when(matrix)
-        .findJoinedRoomsForMatrixUser(anyString());
-
     mockMvc
         .perform(authenticated(get(ROOM_PATH), AuthorityValue.USER_DEFAULT).param("roomId", ROOM))
         .andExpect(status().isForbidden());
+    verify(matrix).findJoinedRoomsForMatrixUser("@asker-2:matrix.oriso.example");
   }
 
   @Test
@@ -368,18 +481,25 @@ class MediaAiConsentControllerE2EIT {
 
   @Test
   void theStoreCapsNewRoomsPerPersonButKeepsRenewingKnownOnes() {
-    var now = Instant.parse("2026-12-22T10:00:00Z");
-    store.consent("capped-1", ROOM, now, 2);
-    store.consent("capped-1", OTHER_ROOM, now, 2);
+    var first = store.consent("capped-1", ROOM, 2);
+    store.consent("capped-1", OTHER_ROOM, 2);
 
-    assertThatThrownBy(() -> store.consent("capped-1", "!third:matrix.oriso.example", now, 2))
+    assertThatThrownBy(() -> store.consent("capped-1", "!third:matrix.oriso.example", 2))
         .isInstanceOf(BadRequestException.class);
-    store.revoke("capped-1", ROOM, now.plusSeconds(1));
-    var renewed = store.consent("capped-1", ROOM, now.plusSeconds(2), 2);
+    var revoked = store.revoke("capped-1", ROOM).orElseThrow();
+    var renewed = store.consent("capped-1", ROOM, 2);
 
     assertThat(renewed.getRevokedAt()).isNull();
-    assertThat(renewed.getConsentedAt()).isEqualTo(now.plusSeconds(2));
+    assertThat(renewed.getConsentedAt())
+        .isAfter(first.getConsentedAt())
+        .isAfterOrEqualTo(revoked.getRevokedAt());
     assertThat(repository.count()).isEqualTo(2);
+  }
+
+  private void inRooms(String accountId, String... rooms) {
+    doReturn(Optional.of(List.of(rooms)))
+        .when(matrix)
+        .findJoinedRoomsForMatrixUser("@" + accountId + ":matrix.oriso.example");
   }
 
   private String consent(String role, String roomId) throws Exception {

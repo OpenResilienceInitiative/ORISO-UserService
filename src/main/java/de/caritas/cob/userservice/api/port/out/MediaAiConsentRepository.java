@@ -33,9 +33,9 @@ public interface MediaAiConsentRepository extends CrudRepository<MediaAiConsent,
 
   /**
    * Atomically gives or renews one consent. An active consent keeps its {@code consented_at}; a
-   * revoked one gets the new time and loses {@code revoked_at}. The {@code consented_at} assignment
-   * reads {@code revoked_at} before it is cleared, so MariaDB (left to right) and H2 (old row)
-   * agree.
+   * revoked one gets the new time, never one before the revocation (the clocks of two replicas may
+   * differ), and loses {@code revoked_at}. The {@code consented_at} assignment reads {@code
+   * revoked_at} before it is cleared, so MariaDB (left to right) and H2 (old row) agree.
    */
   @Modifying(clearAutomatically = true, flushAutomatically = true)
   @Query(
@@ -44,7 +44,7 @@ public interface MediaAiConsentRepository extends CrudRepository<MediaAiConsent,
           INSERT INTO media_ai_consent (user_id, room_id, consented_at, revoked_at)
           VALUES (:userId, :roomId, :now, NULL)
           ON DUPLICATE KEY UPDATE
-            consented_at = CASE WHEN revoked_at IS NULL THEN consented_at ELSE VALUES(consented_at) END,
+            consented_at = CASE WHEN revoked_at IS NULL THEN consented_at ELSE GREATEST(VALUES(consented_at), revoked_at) END,
             revoked_at = NULL
           """,
       nativeQuery = true)

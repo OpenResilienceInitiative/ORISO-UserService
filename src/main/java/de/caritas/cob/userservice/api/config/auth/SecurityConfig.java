@@ -478,8 +478,10 @@ public class SecurityConfig {
                 .requestMatchers(
                     "/users/media-ai-consent",
                     "/users/media-ai-consent/room",
+                    "/users/media-ai-consent/picture",
                     "/service/users/media-ai-consent",
-                    "/service/users/media-ai-consent/room")
+                    "/service/users/media-ai-consent/room",
+                    "/service/users/media-ai-consent/picture")
                 .hasAnyAuthority(ANONYMOUS_DEFAULT, USER_DEFAULT, CONSULTANT_DEFAULT)
                 // The caller's own direct-link temporary account (#1476).
                 .requestMatchers(

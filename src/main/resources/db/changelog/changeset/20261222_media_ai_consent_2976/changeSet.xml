@@ -2,7 +2,9 @@
 <databaseChangeLog xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
   xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
   xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.3.xsd">
-  <!-- ORISO-Frontend #2976: a person's consent to the AI image check per Matrix room. No picture data. -->
+  <!-- ORISO-Frontend #2976: a person's consent to the AI image check per Matrix room. No picture data.
+       One change set per step: a table that exists without its keys (made by hand, or left by a run
+       that stopped halfway) still gets them. -->
   <changeSet id="20261222-media-ai-consent-2976" author="oriso">
     <preConditions onFail="MARK_RAN">
       <not><tableExists tableName="media_ai_consent"/></not>
@@ -14,15 +16,28 @@
       <column name="consented_at" type="DATETIME(6)"><constraints nullable="false"/></column>
       <column name="revoked_at" type="DATETIME(6)"/>
     </createTable>
+    <rollback><dropTable tableName="media_ai_consent"/></rollback>
+  </changeSet>
+  <changeSet id="20261222-media-ai-consent-2976-room-collation" author="oriso" dbms="mariadb,mysql">
     <!-- Matrix room ids are case-sensitive; the default collation is not. -->
-    <sql dbms="mariadb,mysql">
+    <sql>
       ALTER TABLE media_ai_consent
         MODIFY room_id VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL
     </sql>
+    <rollback/>
+  </changeSet>
+  <changeSet id="20261222-media-ai-consent-2976-one-row-per-room" author="oriso">
+    <preConditions onFail="MARK_RAN">
+      <not><indexExists tableName="media_ai_consent" indexName="uk_media_ai_consent_user_room"/></not>
+    </preConditions>
     <addUniqueConstraint tableName="media_ai_consent" columnNames="user_id,room_id" constraintName="uk_media_ai_consent_user_room"/>
+  </changeSet>
+  <changeSet id="20261222-media-ai-consent-2976-room-index" author="oriso">
+    <preConditions onFail="MARK_RAN">
+      <not><indexExists tableName="media_ai_consent" indexName="idx_media_ai_consent_room"/></not>
+    </preConditions>
     <createIndex tableName="media_ai_consent" indexName="idx_media_ai_consent_room">
       <column name="room_id"/>
     </createIndex>
-    <rollback><dropTable tableName="media_ai_consent"/></rollback>
   </changeSet>
 </databaseChangeLog>

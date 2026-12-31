@@ -43,23 +43,28 @@ public class MediaAiRoomConsentReader {
     return TenantContext.supplyAcrossTenants(
         () -> {
           requireMember(callerId, roomId);
-          var active =
-              consents.findAllByRoomIdAndRevokedAtIsNull(roomId).stream()
-                  // The column may compare without regard to case, Matrix does not.
-                  .filter(consent -> roomId.equals(consent.getRoomId()))
-                  .toList();
-          var matrixIds = matrixIdsOf(active.stream().map(MediaAiConsent::getUserId).toList());
-          return active.stream()
-              .filter(consent -> matrixIds.containsKey(consent.getUserId()))
-              .map(
-                  consent ->
-                      new MediaAiSenderConsent(
-                          matrixIds.get(consent.getUserId()), consent.getConsentedAt()))
-              .toList();
+          return activeConsentsOf(roomId);
         });
   }
 
-  private void requireMember(String callerId, String roomId) {
+  /** For callers that have checked who is asking; runs in the caller's tenant scope. */
+  List<MediaAiSenderConsent> activeConsentsOf(String roomId) {
+    var active =
+        consents.findAllByRoomIdAndRevokedAtIsNull(roomId).stream()
+            // The column may compare without regard to case, Matrix does not.
+            .filter(consent -> roomId.equals(consent.getRoomId()))
+            .toList();
+    var matrixIds = matrixIdsOf(active.stream().map(MediaAiConsent::getUserId).toList());
+    return active.stream()
+        .filter(consent -> matrixIds.containsKey(consent.getUserId()))
+        .map(
+            consent ->
+                new MediaAiSenderConsent(
+                    matrixIds.get(consent.getUserId()), consent.getConsentedAt()))
+        .toList();
+  }
+
+  void requireMember(String callerId, String roomId) {
     for (var matrixId : matrixIdsOf(List.of(callerId)).values()) {
       var rooms =
           memberships

@@ -8,6 +8,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import de.caritas.cob.userservice.api.exception.httpresponses.ForbiddenException;
+import de.caritas.cob.userservice.api.exception.httpresponses.ServiceUnavailableException;
 import de.caritas.cob.userservice.api.model.MediaAiConsent;
 import de.caritas.cob.userservice.api.model.User;
 import de.caritas.cob.userservice.api.port.out.ConsultantRepository;
@@ -72,6 +73,25 @@ class MediaAiRoomConsentReaderTest {
 
     assertThatThrownBy(() -> reader.activeConsents("caller", ROOM))
         .isInstanceOf(ForbiddenException.class);
+    verify(consents, never()).findAllByRoomIdAndRevokedAtIsNull(any());
+  }
+
+  @Test
+  void aCallerWhoSitsInOtherRoomsOnlyIsRefusedBeforeAnyConsentIsRead() {
+    when(memberships.findJoinedRoomsForMatrixUser("@caller:x"))
+        .thenReturn(Optional.of(List.of("!elsewhere:matrix.oriso.example")));
+
+    assertThatThrownBy(() -> reader.activeConsents("caller", ROOM))
+        .isInstanceOf(ForbiddenException.class);
+    verify(consents, never()).findAllByRoomIdAndRevokedAtIsNull(any());
+  }
+
+  @Test
+  void aMembershipThatCannotBeReadIsAnOutageNotARefusal() {
+    when(memberships.findJoinedRoomsForMatrixUser("@caller:x")).thenReturn(Optional.empty());
+
+    assertThatThrownBy(() -> reader.activeConsents("caller", ROOM))
+        .isInstanceOf(ServiceUnavailableException.class);
     verify(consents, never()).findAllByRoomIdAndRevokedAtIsNull(any());
   }
 

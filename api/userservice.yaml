@@ -645,6 +645,51 @@ paths:
         '401': {description: UNAUTHORIZED - no/invalid Keycloak token}
         '403': {description: 'FORBIDDEN - no/invalid role/authority, or the caller is not in the room'}
         '503': {description: The membership could not be read; treat every sender as not consented}
+  /users/media-ai-consent/picture:
+    get:
+      tags: [media-ai-consent-controller]
+      operationId: getMediaAiConsentOfPicture
+      summary: 'Whether one picture in a chat room may go to the AI image check (FE#2976) [Authorization: Role: anonymous, user, consultant; members of the room only]'
+      description: >-
+        True only if the sender of the message had consented in this room when sending it and, for a
+        forwarded copy, the sender of the original message had consented in the room of the original
+        when sending that one; neither may have revoked since. Sender, room, time and the account
+        that uploaded the file are read from the chat server. A file that somebody else uploaded is
+        a forwarded copy; without originEventId, or when the uploader did not send that message,
+        the answer is false. Whatever cannot be read is false, too.
+      parameters:
+        - name: roomId
+          in: query
+          required: true
+          description: Matrix room id of the room that shows the picture
+          schema: {type: string}
+        - name: eventId
+          in: query
+          required: true
+          description: Matrix event id of the message that shows the picture
+          schema: {type: string}
+        - name: contentUri
+          in: query
+          required: true
+          description: 'Address of the picture file, mxc://server/id'
+          schema: {type: string}
+        - name: originEventId
+          in: query
+          required: false
+          description: Matrix event id of the original message, as a forwarded copy names it
+          schema: {type: string}
+      security:
+        - Bearer: [ ]
+      responses:
+        '200':
+          description: Whether the picture is covered
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MediaAiPictureConsentDTO'}
+        '400': {description: A parameter is missing or roomId is not a Matrix room id}
+        '401': {description: UNAUTHORIZED - no/invalid Keycloak token}
+        '403': {description: 'FORBIDDEN - no/invalid role/authority, or the caller is not in the room'}
+        '503': {description: The membership could not be read; treat the picture as not covered}
   /users/directlinks:
     get:
       tags: [direct-link-controller]
@@ -5860,6 +5905,14 @@ components:
           type: string
           format: date-time
           description: Since when the consent holds without interruption (UTC)
+    MediaAiPictureConsentDTO:
+      type: object
+      description: Whether one picture may go to the AI image check. Does not say why not.
+      required: [covered]
+      properties:
+        covered:
+          type: boolean
+          description: True only if everybody whose consent is needed had consented and has not revoked
     MediaAiConsentUpdateDTO:
       type: object
       required: [roomId]

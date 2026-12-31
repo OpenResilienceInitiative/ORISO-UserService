@@ -8,7 +8,9 @@ import de.caritas.cob.userservice.api.port.out.MediaAiConsentRepository;
 import de.caritas.cob.userservice.api.port.out.TransactionNamedLock;
 import de.caritas.cob.userservice.api.port.out.UserRepository;
 import de.caritas.cob.userservice.api.tenant.TenantContext;
+import java.time.Clock;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.function.Supplier;
@@ -32,6 +34,10 @@ import org.springframework.transaction.support.TransactionTemplate;
  * of the account has started. The deletion marks or locks the same row before it removes the
  * consents, so a consent is either committed before and removed with the others, or refused; none
  * outlives the person.
+ *
+ * <p>A revocation waits for the same lock, and both read the clock only once they hold it. A
+ * consent that had to wait can therefore not start before a revocation that was stored meanwhile;
+ * otherwise it would cover pictures sent while nothing was consented.
  */
 @Component
 @RequiredArgsConstructor
@@ -42,8 +48,9 @@ public class MediaAiConsentStore {
   private final @NonNull TransactionNamedLock userWrites;
   private final @NonNull UserRepository users;
   private final @NonNull ConsultantRepository consultants;
+  private final @NonNull Clock clock;
 
-  public MediaAiConsent consent(String userId, String roomId, Instant now, int maxRowsPerUser) {
+  public MediaAiConsent consent(String userId, String roomId, int maxRowsPerUser) {
     return inNewTransaction(
         () -> {
           if (!hasLivingAccount(userId)) {
@@ -56,17 +63,19 @@ public class MediaAiConsentStore {
               throw new BadRequestException("media AI consent room limit reached for this user");
             }
           }
-          repository.upsertConsent(userId, roomId, now);
+          repository.upsertConsent(userId, roomId, now());
           return reload(userId, roomId)
               .orElseThrow(
                   () -> new IllegalStateException("atomic media AI consent upsert lost its row"));
         });
   }
 
-  public Optional<MediaAiConsent> revoke(String userId, String roomId, Instant now) {
+  public Optional<MediaAiConsent> revoke(String userId, String roomId) {
     return inNewTransaction(
         () -> {
-          repository.revokeActive(userId, roomId, now);
+          // Only for the order: withdrawing stays possible while the account is being deleted.
+          hasLivingAccount(userId);
+          repository.revokeActive(userId, roomId, now());
           return reload(userId, roomId);
         });
   }
@@ -85,6 +94,11 @@ public class MediaAiConsentStore {
               .filter(consultant -> consultant.getDeleteDate() == null)
               .isPresent();
         });
+  }
+
+  private Instant now() {
+    // DATETIME(6) keeps microseconds; truncating keeps the answer equal to the stored value.
+    return clock.instant().truncatedTo(ChronoUnit.MICROS);
   }
 
   private Optional<MediaAiConsent> reload(String userId, String roomId) {
