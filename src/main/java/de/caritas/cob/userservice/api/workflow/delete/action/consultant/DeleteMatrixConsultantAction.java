@@ -26,10 +26,12 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.stream.Collectors;
 import lombok.NonNull;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Component;
 
 /** Action to delete a Matrix user account and associated counselling rooms. */
+@Slf4j
 @Component
 public class DeleteMatrixConsultantAction extends DeleteMatrixUserAction
     implements ActionCommand<ConsultantDeletionWorkflowDTO> {
@@ -134,11 +136,26 @@ public class DeleteMatrixConsultantAction extends DeleteMatrixUserAction
           for (var chat : chats) {
             if (chat.getMatrixRoomId() != null) {
               rooms.add(chat.getMatrixRoomId());
-              roomHistory.preparedNextRoom(chat).ifPresent(rooms::add);
+              addPreparedNextRoom(chat, rooms);
             }
           }
           return rooms;
         });
+  }
+
+  /**
+   * A chat whose room history cannot be read must not stop the step for good: the rooms known
+   * without it are still handled.
+   */
+  private void addPreparedNextRoom(Chat chat, Set<String> rooms) {
+    try {
+      roomHistory.preparedNextRoom(chat).ifPresent(rooms::add);
+    } catch (RuntimeException unreadableHistory) {
+      log.warn(
+          "Could not read the prepared next room of group chat {} ({})",
+          chat.getId(),
+          unreadableHistory.getClass().getSimpleName());
+    }
   }
 
   private static boolean isOwnedBySomebodyElse(Chat chat, String consultantId) {

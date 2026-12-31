@@ -173,4 +173,13 @@ class MatrixSynapseServiceAdminPowerTest {
   void aKeptRoomSynapseNoLongerHasDoesNotHoldTheAccountBack() {
     assertThat(gateway.keepRoomOwnedWithout("!gone:matrix.example", COUNSELLOR)).isTrue();
   }
+
+  @Test
+  void anUnreadableStateOfARoomThatStillExistsHoldsTheAccountBack() {
+    String room = homeserver.createRoom(COUNSELLOR);
+    var spied = org.mockito.Mockito.spy(gateway);
+    org.mockito.Mockito.doReturn(java.util.Optional.empty()).when(spied).readRoomState(room);
+
+    assertThat(spied.keepRoomOwnedWithout(room, COUNSELLOR)).isFalse();
+  }
 }

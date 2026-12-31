@@ -61,7 +61,15 @@ class DeleteMatrixDeletionWorkflowTest {
 
     var action =
         new DeleteMatrixAskerAction(
-            matrixSynapseService, sessionRepository, userRepository, consultantRepository);
+            matrixSynapseService,
+            sessionRepository,
+            userRepository,
+            consultantRepository,
+            org.mockito.Mockito.mock(de.caritas.cob.userservice.api.port.out.ChatRepository.class),
+            org.mockito.Mockito.mock(
+                de.caritas.cob.userservice.api.port.out.ChatMatrixRoomRepository.class),
+            org.mockito.Mockito.mock(
+                de.caritas.cob.userservice.api.service.chat.TechnicalSessionHome.class));
     var workflowDTO = new AskerDeletionWorkflowDTO(user, new ArrayList<>());
     action.execute(workflowDTO);
 
@@ -80,7 +88,15 @@ class DeleteMatrixDeletionWorkflowTest {
     when(matrixSynapseService.deactivateUser(MATRIX_USER_ID)).thenReturn(true);
 
     new DeleteMatrixAskerAction(
-            matrixSynapseService, sessionRepository, userRepository, consultantRepository)
+            matrixSynapseService,
+            sessionRepository,
+            userRepository,
+            consultantRepository,
+            org.mockito.Mockito.mock(de.caritas.cob.userservice.api.port.out.ChatRepository.class),
+            org.mockito.Mockito.mock(
+                de.caritas.cob.userservice.api.port.out.ChatMatrixRoomRepository.class),
+            org.mockito.Mockito.mock(
+                de.caritas.cob.userservice.api.service.chat.TechnicalSessionHome.class))
         .execute(new AskerDeletionWorkflowDTO(user, new ArrayList<>()));
 
     verify(sessionRepository, times(1)).findByUser(user);
@@ -95,7 +111,15 @@ class DeleteMatrixDeletionWorkflowTest {
 
     var workflowDTO = new AskerDeletionWorkflowDTO(user, new ArrayList<>());
     new DeleteMatrixAskerAction(
-            matrixSynapseService, sessionRepository, userRepository, consultantRepository)
+            matrixSynapseService,
+            sessionRepository,
+            userRepository,
+            consultantRepository,
+            org.mockito.Mockito.mock(de.caritas.cob.userservice.api.port.out.ChatRepository.class),
+            org.mockito.Mockito.mock(
+                de.caritas.cob.userservice.api.port.out.ChatMatrixRoomRepository.class),
+            org.mockito.Mockito.mock(
+                de.caritas.cob.userservice.api.service.chat.TechnicalSessionHome.class))
         .execute(workflowDTO);
 
     List<DeletionWorkflowError> errors = workflowDTO.getDeletionWorkflowErrors();

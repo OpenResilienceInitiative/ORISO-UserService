@@ -136,6 +136,23 @@ public class DeleteMatrixConsultantActionTest {
     verify(matrixSynapseService).keepRoomOwnedWithout("!next:matrix.example", MATRIX_USER_ID);
   }
 
+  @Test
+  public void execute_Should_finish_When_thePreparedNextRoomCannotBeRead() {
+    var chat = groupChat(CONSULTANT_ID, MATRIX_ROOM_ID);
+    when(chatRepository.findAllById(java.util.Set.of(7L))).thenReturn(List.of(chat));
+    when(roomHistory.preparedNextRoom(chat)).thenThrow(new IllegalStateException("unavailable"));
+    givenKeptRoomWithPowerHandedOver(true);
+    when(matrixSynapseService.deactivateUser(MATRIX_USER_ID)).thenReturn(true);
+    var workflowDTO = keptRoomWorkflow();
+    workflowDTO.getKeptChatIds().add(7L);
+
+    deleteMatrixConsultantAction.execute(workflowDTO);
+
+    verify(matrixSynapseService).keepRoomOwnedWithout(MATRIX_ROOM_ID, MATRIX_USER_ID);
+    verify(matrixSynapseService).deactivateUser(MATRIX_USER_ID);
+    assertThat(workflowDTO.getDeletionWorkflowErrors(), hasSize(0));
+  }
+
   /**
    * After a transfer of primary ownership the creator still holds the session next to the chat.
    * Deleting the creator must not purge the room of a group somebody else owns.

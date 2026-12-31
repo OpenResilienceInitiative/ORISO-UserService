@@ -1712,7 +1712,8 @@ public class MatrixSynapseService implements MatrixUserClient, MatrixRoomMembers
           String.class);
       return false;
     } catch (HttpClientErrorException.NotFound ex) {
-      return true;
+      // A 404 from a proxy or a wrong path says nothing about the room.
+      return isMatrixRoomNotFound(ex);
     } catch (Exception ex) {
       log.warn(
           "Could not check whether Matrix room {} exists: {}",

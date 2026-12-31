@@ -35,6 +35,7 @@ class GroupChatRoleLockOrderTest {
   @Mock de.caritas.cob.userservice.api.service.matrix.GroupModeratorPowerService moderatorPower;
   @Mock GroupChatMatrixCleanupService cleanup;
   @Mock EntityManager entityManager;
+  @Mock private TechnicalSessionHome technicalSessionHome;
   @InjectMocks GroupChatRoleService service;
 
   @ParameterizedTest

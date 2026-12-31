@@ -59,7 +59,8 @@ class MembersOnlyRevocationTest {
           shutdown,
           moderatorPower,
           callErasure,
-          roomCleanup);
+          roomCleanup,
+          mock(TechnicalSessionHome.class));
 
   private final Consultant creator = consultant("creator");
   private final Consultant owner = consultant("owner");
