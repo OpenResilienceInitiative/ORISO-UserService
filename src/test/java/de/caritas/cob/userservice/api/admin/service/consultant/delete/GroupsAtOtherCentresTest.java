@@ -275,7 +275,8 @@ class GroupsAtOtherCentresTest {
     assertThat(output)
         .contains("POST /users/deletion-audit-logs")
         .contains("tenantId 1")
-        .contains("POST /useradmin/agencies/<id>/deletion");
+        // The centre's deletion would mark other Träger's accounts, so it is not offered.
+        .doesNotContain("/useradmin/agencies/");
 
     // Contradicting entries prove nothing.
     onRecordAsCentreOf(1L, 2L);
@@ -295,6 +296,53 @@ class GroupsAtOtherCentresTest {
     assertThat(reason()).contains("not on record");
 
     onRecordAsCentreOf(1L);
+    assertThat(handOver()).isEmpty();
+  }
+
+  @Test
+  void aGroupAtAnExistingAndAGoneCentreGoesToACounsellorOfTheExistingOne() {
+    atAnExistingAndAGoneCentre(2L);
+    member(colleague, ParticipantRole.PARTICIPANT);
+
+    assertThat(handOver()).isEmpty();
+
+    verify(takeover).takeOver(CHAT, leaving, "colleague");
+    verify(deletionLog, never()).findByTargetTypeAndTargetIdIn(any(), any());
+  }
+
+  /** The gone centre settles nothing while another Träger's centre still exists. */
+  @Test
+  void aGroupAtAnExistingAndAGoneCentreStays_When_nobodyOfTheExistingOneCanTakeItOver() {
+    atAnExistingAndAGoneCentre(2L);
+
+    assertThat(handOver()).containsExactly(chat);
+
+    assertThat(reason()).contains("nobody eligible");
+    verify(deletionLog, never()).findByTargetTypeAndTargetIdIn(any(), any());
+  }
+
+  @Test
+  void aGroupAtAnOwnAndAGoneCentreGoes_When_nobodyOfAnotherTraegerBelongsToIt() {
+    atAnExistingAndAGoneCentre(1L);
+
+    assertThat(handOver()).isEmpty();
+
+    assertThat(errors).isEmpty();
+  }
+
+  @Test
+  void aGroupAtAnOwnAndAGoneCentreStays_untilTheGoneOneIsOnRecord(CapturedOutput output) {
+    atAnExistingAndAGoneCentre(1L);
+    when(adviceSeekers.findTenantIdsOfAdviceSeekers(CHAT)).thenReturn(Set.of(2L));
+
+    assertThat(handOver()).containsExactly(chat);
+
+    assertThat(reason()).contains("not on record");
+    assertThat(output).contains("does not return its centres [8]");
+
+    // Only the gone centre needs an entry; the existing one answers for itself.
+    when(deletionLog.findByTargetTypeAndTargetIdIn(DeletionAuditTargetType.AGENCY, List.of("8")))
+        .thenReturn(List.of(DeletionAuditLog.builder().targetId("8").tenantId(1L).build()));
     assertThat(handOver()).isEmpty();
   }
 
@@ -428,6 +476,13 @@ class GroupsAtOtherCentresTest {
 
   private void centreIsGone() {
     when(centreTenants.of(any())).thenReturn(Map.of(CENTRE, CentreTenants.UNKNOWN));
+  }
+
+  private void atAnExistingAndAGoneCentre(long tenantOfTheExisting) {
+    when(chatCentres.findAgencyIdsByChatIds(List.of(CHAT)))
+        .thenReturn(List.of(new ChatAgencyRow(CHAT, CENTRE), new ChatAgencyRow(CHAT, 8L)));
+    when(centreTenants.of(any()))
+        .thenReturn(Map.of(CENTRE, tenantOfTheExisting, 8L, CentreTenants.UNKNOWN));
   }
 
   private void onRecordAsCentreOf(Long... tenants) {

@@ -324,11 +324,13 @@ public class GroupsAtOtherCentres {
         log.warn(
             "Group chat {} stays with counsellor {}, whose deletion waits for it: AgencyService does"
                 + " not return its centres {}, the deletion log does not say that they were Träger"
-                + " {}'s, and people of another Träger belong to it. If they were, a platform admin"
-                + " records it (POST /users/deletion-audit-logs with targetType AGENCY, targetId"
-                + " the centre, tenantId {}, outcome SCHEDULED) and the next run deletes the group."
-                + " If the group was to go with its only centre, whoever's that was, a platform"
-                + " admin repeats that centre's deletion (POST /useradmin/agencies/<id>/deletion)",
+                + " {}'s, and people of another Träger belong to it. Only if they were, a platform"
+                + " admin records it for each of them (POST /users/deletion-audit-logs with"
+                + " targetType AGENCY, targetId the centre, tenantId {}, outcome SCHEDULED) and the"
+                + " next run deletes the group. If they were not, or nobody knows, record nothing:"
+                + " the group stays while people of another Träger belong to it. Do not repeat a"
+                + " centre's deletion for this: that also marks accounts for deletion, another"
+                + " Träger's counsellors among them",
             chat.getId(),
             leaving.getId(),
             gone,
