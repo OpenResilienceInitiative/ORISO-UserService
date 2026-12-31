@@ -462,6 +462,10 @@ class UserControllerIT {
 
   @MockitoBean
   @SuppressWarnings("unused")
+  private MediaAiConsentControllerDelegate mediaAiConsentControllerDelegate;
+
+  @MockitoBean
+  @SuppressWarnings("unused")
   private MagicLinkLoginService magicLinkLoginService;
 
   @MockitoBean private SessionDeleteService sessionDeleteService;
