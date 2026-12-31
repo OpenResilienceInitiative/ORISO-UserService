@@ -143,6 +143,7 @@ GET /users/account-invites/{token}/onboarding/dpa-mail-preview
 POST /users/account-invites/{token}/onboarding/register
 POST /users/account-invites/{token}/onboarding/two-factor
 POST /users/account-invites/{token}/onboarding/two-factor/email
+POST /users/account/deletion/restore
 GET /users/addon-context
 GET /users/addon-context/client-profile
 GET /users/admin/temporary-account-settings

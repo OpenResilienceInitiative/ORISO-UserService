@@ -3,6 +3,7 @@ package de.caritas.cob.userservice.api.service.auth;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
 
+import de.caritas.cob.userservice.api.service.user.restore.AccountRestoreAttemptLimiter;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.UUID;
@@ -44,6 +45,27 @@ class RedisOneTimeTokenStoreIT {
   void tearDown() {
     redisTemplate.delete(redisTemplate.keys(prefix + "*"));
     connectionFactory.destroy();
+  }
+
+  @Test
+  void restoreAttemptsKeepAFixedWindowAndRepairMissingExpiry() {
+    var limiter = new AccountRestoreAttemptLimiter(redisTemplate, 2, Duration.ofMinutes(15));
+    var username = UUID.randomUUID().toString();
+    try {
+      assertThat(limiter.tryAcquire(username)).isTrue();
+      var keys = redisTemplate.keys("userservice:account-restore:attempts:*");
+      assertThat(keys).hasSize(1);
+      var key = keys.iterator().next();
+      assertThat(redisTemplate.getExpire(key)).isBetween(1L, 900L);
+      redisTemplate.expire(key, Duration.ofSeconds(60));
+      assertThat(limiter.tryAcquire(username)).isTrue();
+      assertThat(redisTemplate.getExpire(key)).isBetween(1L, 60L);
+      redisTemplate.persist(key);
+      assertThat(limiter.tryAcquire(username)).isFalse();
+      assertThat(redisTemplate.getExpire(key)).isBetween(1L, 900L);
+    } finally {
+      limiter.reset(username);
+    }
   }
 
   @Test

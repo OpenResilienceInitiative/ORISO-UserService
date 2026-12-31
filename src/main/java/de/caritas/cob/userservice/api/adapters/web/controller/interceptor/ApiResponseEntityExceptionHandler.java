@@ -231,7 +231,11 @@ public class ApiResponseEntityExceptionHandler extends ResponseEntityExceptionHa
       final HttpHeaders headers,
       final HttpStatusCode status,
       final WebRequest request) {
-    log.warn(USER_SERVICE_API_LOG_PLACEHOLDER, status, ex.getMessage(), ex);
+    // Validation exceptions include rejected values, which can be passwords or one-time codes.
+    log.warn(
+        "Request validation failed ({}), fields: {}",
+        status,
+        ex.getFieldErrors().stream().map(error -> error.getField()).distinct().toList());
 
     return handleExceptionInternal(null, null, headers, status, request);
   }
