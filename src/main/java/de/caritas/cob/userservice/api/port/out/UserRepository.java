@@ -104,6 +104,10 @@ public interface UserRepository extends CrudRepository<User, String>, UserRowLoc
           + " AND user.temporaryAccountSnapshot.deletionStartedAt IS NOT NULL")
   boolean isTemporaryAccountDeletionStarted(@Param("userId") String userId);
 
+  /** Whether the person takes part in a group chat, of whatever centre or Träger. */
+  @Query("SELECT COUNT(uc) > 0 FROM UserChat uc WHERE uc.user.userId = :userId")
+  boolean takesPartInGroupChat(@Param("userId") String userId);
+
   @Lock(LockModeType.PESSIMISTIC_WRITE)
   @Query("SELECT user FROM User user WHERE user.userId = :userId")
   Optional<User> findByUserIdForUpdate(@Param("userId") String userId);

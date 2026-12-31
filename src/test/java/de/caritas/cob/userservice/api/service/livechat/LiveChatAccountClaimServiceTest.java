@@ -126,6 +126,49 @@ class LiveChatAccountClaimServiceTest {
   }
 
   @Test
+  void lockingTheLoginIsRefusedWhileThePersonIsCounselledElsewhere() {
+    var user = guest();
+    var counselling = new Session();
+    counselling.setTenantId(2L);
+    counselling.setRegistrationType(Session.RegistrationType.REGISTERED);
+    when(records.findForUpdate("guest")).thenReturn(Optional.empty());
+    when(sessions.findByUserForUpdate(user)).thenReturn(List.of(registeredLiveChat(), counselling));
+
+    assertThat(claims.claimCleanup("guest")).isFalse();
+    verify(records, never()).save(any());
+  }
+
+  @Test
+  void lockingTheLoginIsRefusedForSomebodyInAGroupChat() {
+    var user = guest();
+    when(records.findForUpdate("guest")).thenReturn(Optional.empty());
+    when(sessions.findByUserForUpdate(user)).thenReturn(List.of(registeredLiveChat()));
+    when(users.takesPartInGroupChat("guest")).thenReturn(true);
+
+    assertThat(claims.claimCleanup("guest")).isFalse();
+    verify(records, never()).save(any());
+  }
+
+  @Test
+  void theLoginIsStillLockedWhenThePersonHasOnlyLiveChats() {
+    var user = guest();
+    var guestChat = new Session();
+    guestChat.setRegistrationType(Session.RegistrationType.ANONYMOUS);
+    when(records.findForUpdate("guest")).thenReturn(Optional.empty());
+    when(sessions.findByUserForUpdate(user)).thenReturn(List.of(registeredLiveChat(), guestChat));
+
+    assertThat(claims.claimCleanup("guest")).isTrue();
+  }
+
+  private static Session registeredLiveChat() {
+    var session = new Session();
+    session.setTenantId(1L);
+    session.setRegistrationType(Session.RegistrationType.REGISTERED);
+    session.setAnonymousStyle(true);
+    return session;
+  }
+
+  @Test
   void rejectsTemporaryDirectLinkAccountsEvenIfTheyAlsoHaveAnAnonymousSession() {
     var user = guest();
     user.setTemporaryAccount(true);

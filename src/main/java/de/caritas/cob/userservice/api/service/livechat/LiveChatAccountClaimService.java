@@ -84,9 +84,38 @@ public class LiveChatAccountClaimService {
     return records.save(claim);
   }
 
+  /**
+   * The claim before the login behind a forgotten live chat is locked. Refused when live chat is
+   * not all the person has: counselling at another centre or Träger, or a group chat, would be lost
+   * with the login (ORISO-Frontend#3066). Read again under the guest and session locks.
+   */
   @Transactional(propagation = Propagation.REQUIRES_NEW)
   public boolean claimCleanup(String userId) {
-    return claimCleanup(userId, ignored -> true, true).isPresent();
+    return claimCleanup(
+            userId, user -> !isCounselledElsewhere(user, sessions.findByUserForUpdate(user)), true)
+        .isPresent();
+  }
+
+  /**
+   * Whether an account without a Live Chat claim has more than live chats. Its login stays, so only
+   * the forgotten chat itself may be ended.
+   */
+  @Transactional(readOnly = true)
+  public boolean keepsLoginForOtherCounselling(String userId) {
+    if (records.existsById(userId)) return false;
+    return users
+        .findById(userId)
+        .filter(user -> isCounselledElsewhere(user, sessions.findByUser(user)))
+        .isPresent();
+  }
+
+  private boolean isCounselledElsewhere(User user, Collection<Session> conversations) {
+    return conversations.stream()
+            .anyMatch(
+                session ->
+                    session.getRegistrationType() != RegistrationType.ANONYMOUS
+                        && !session.isAnonymousStyle())
+        || users.takesPartInGroupChat(user.getUserId());
   }
 
   /**
