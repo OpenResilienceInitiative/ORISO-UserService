@@ -44,9 +44,11 @@ class FinishAnonymousConversationFacadeTest {
 
   @org.junit.jupiter.api.BeforeEach
   void allowUnclaimedGuestDeactivation() {
-    org.mockito.Mockito.lenient().when(claims.claimIdentityDeactivation(any())).thenReturn(true);
     org.mockito.Mockito.lenient()
-        .when(claims.claimNormalFinish(any()))
+        .when(claims.claimIdentityDeactivationAfterFinish(any(), any()))
+        .thenReturn(true);
+    org.mockito.Mockito.lenient()
+        .when(claims.claimNormalFinish(any(), any()))
         .thenReturn(
             de.caritas.cob.userservice.api.service.livechat.LiveChatAccountClaimService.FinishMode
                 .CONVERTIBLE_FINISH);
@@ -57,7 +59,7 @@ class FinishAnonymousConversationFacadeTest {
     var session = anonymousSession();
     mockAskerOwnsSession(session);
     when(sessionService.getSession(any())).thenReturn(Optional.of(session));
-    when(claims.claimNormalFinish(session.getUser().getUserId()))
+    when(claims.claimNormalFinish(session.getUser().getUserId(), session.getId()))
         .thenReturn(
             de.caritas.cob.userservice.api.service.livechat.LiveChatAccountClaimService.FinishMode
                 .KEEP_IDENTITY);
@@ -75,7 +77,7 @@ class FinishAnonymousConversationFacadeTest {
     var session = anonymousSession();
     mockAskerOwnsSession(session);
     when(sessionService.getSession(any())).thenReturn(Optional.of(session));
-    when(claims.claimNormalFinish(session.getUser().getUserId()))
+    when(claims.claimNormalFinish(session.getUser().getUserId(), session.getId()))
         .thenReturn(
             de.caritas.cob.userservice.api.service.livechat.LiveChatAccountClaimService.FinishMode
                 .LEGACY_DISABLE);
@@ -96,7 +98,9 @@ class FinishAnonymousConversationFacadeTest {
     mockAskerOwnsSession(session);
     when(sessionService.getSession(any())).thenReturn(Optional.of(session));
     when(sessionService.isAnonymousStyleRegistration(session)).thenReturn(true);
-    when(claims.claimIdentityDeactivation(session.getUser().getUserId())).thenReturn(false);
+    when(claims.claimIdentityDeactivationAfterFinish(
+            session.getUser().getUserId(), session.getId()))
+        .thenReturn(false);
     when(actionsRegistry.buildContainerForType(Session.class))
         .thenReturn(actionCommandMockProvider.getActionContainer(Session.class));
     finishAnonymousConversationFacade.finishConversation(session.getId());
@@ -451,7 +455,9 @@ class FinishAnonymousConversationFacadeTest {
     Session session = registeredSession(true, postcode);
     mockAskerOwnsSession(session);
     givenActionContainers();
-    when(this.claims.claimIdentityDeactivation(session.getUser().getUserId())).thenReturn(true);
+    when(this.claims.claimIdentityDeactivationAfterFinish(
+            session.getUser().getUserId(), session.getId()))
+        .thenReturn(true);
 
     this.finishAnonymousConversationFacade.finishConversation(session.getId());
 

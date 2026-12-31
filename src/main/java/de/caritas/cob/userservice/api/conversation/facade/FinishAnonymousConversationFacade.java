@@ -88,22 +88,33 @@ public class FinishAnonymousConversationFacade {
     // Notify the room first while user/consultant Matrix credentials are still valid.
     postUserLeftChatMessage(session);
 
-    if (session.getRegistrationType() == ANONYMOUS && !session.getUser().isTemporaryAccount()) {
-      switch (claims.claimNormalFinish(session.getUser().getUserId())) {
-        case CONVERTIBLE_FINISH ->
-            finishExecutor.disableAndMarkFinished(session.getUser().getUserId());
-        case LEGACY_DISABLE -> deactivateIdentity(session.getUser());
-        case KEEP_IDENTITY -> {}
-      }
-    } else if (claims.claimIdentityDeactivation(session.getUser().getUserId())) {
-      deactivateIdentity(session.getUser());
-    }
+    // The person may be registered or counselled with another Träger than the caller's.
+    TenantContext.supplyAcrossTenants(
+        () -> {
+          endLogin(session);
+          return null;
+        });
 
     this.actionsRegistry
         .buildContainerForType(Session.class)
         .addActionToExecute(DeactivateSessionActionCommand.class)
         .addActionToExecute(SendFinishedAnonymousConversationEventActionCommand.class)
         .executeActions(session);
+  }
+
+  /** Locks the login unless it is still needed: for a kept account or counselling elsewhere. */
+  private void endLogin(Session session) {
+    if (session.getRegistrationType() == ANONYMOUS && !session.getUser().isTemporaryAccount()) {
+      switch (claims.claimNormalFinish(session.getUser().getUserId(), session.getId())) {
+        case CONVERTIBLE_FINISH ->
+            finishExecutor.disableAndMarkFinished(session.getUser().getUserId());
+        case LEGACY_DISABLE -> deactivateIdentity(session.getUser());
+        case KEEP_IDENTITY -> {}
+      }
+    } else if (claims.claimIdentityDeactivationAfterFinish(
+        session.getUser().getUserId(), session.getId())) {
+      deactivateIdentity(session.getUser());
+    }
   }
 
   private void deactivateIdentity(User user) {

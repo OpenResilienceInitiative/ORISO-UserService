@@ -84,6 +84,7 @@ class DeactivateAnonymousUserElsewhereCounselledIT {
   @Autowired private SessionRepository sessions;
   @Autowired private LiveChatAccountClaimRepository claims;
   @Autowired private JdbcTemplate jdbc;
+  @Autowired private LiveChatAccountClaimService liveChatClaims;
 
   @MockitoBean private IdentityDeactivator identity;
   @MockitoBean private SessionService sessionService;
@@ -154,6 +155,80 @@ class DeactivateAnonymousUserElsewhereCounselledIT {
 
     verify(identity).deactivateUser(guest);
     assertThat(statusOf(forgotten)).isEqualTo(SessionStatus.DONE);
+  }
+
+  @ParameterizedTest
+  @EnumSource(RegistrationType.class)
+  void theForgottenChatEnds_andTheLoginStaysForALiveChatThatIsStillRunning(
+      RegistrationType liveChat) {
+    var anna = adviceSeeker();
+    var forgotten = session(anna, HOME, RegistrationType.ANONYMOUS, true);
+    var running = session(anna, OTHER, liveChat, true);
+    jdbc.update("UPDATE session SET update_date = ? WHERE id = ?", LocalDateTime.now(), running);
+
+    deactivation.deactivateStaleAnonymousUsers();
+
+    verify(identity, never()).deactivateUser(anna);
+    assertThat(statusOf(forgotten)).isEqualTo(SessionStatus.DONE);
+    assertThat(statusOf(running)).isEqualTo(SessionStatus.IN_PROGRESS);
+    assertThat(claims.existsById(anna)).isFalse();
+
+    // Forgotten as well later on: then nothing is left to protect.
+    jdbc.update("UPDATE session SET update_date = ? WHERE id = ?", LONG_AGO, running);
+    deactivation.deactivateStaleAnonymousUsers();
+
+    verify(identity).deactivateUser(anna);
+    assertThat(statusOf(running)).isEqualTo(SessionStatus.DONE);
+  }
+
+  @Test
+  void twoForgottenChatsDoNotProtectEachOther() {
+    var guest = adviceSeeker();
+    var first = session(guest, HOME, RegistrationType.ANONYMOUS, true);
+    var second = session(guest, OTHER, RegistrationType.ANONYMOUS, true);
+
+    deactivation.deactivateStaleAnonymousUsers();
+
+    verify(identity).deactivateUser(guest);
+    assertThat(statusOf(first)).isEqualTo(SessionStatus.DONE);
+    assertThat(statusOf(second)).isEqualTo(SessionStatus.DONE);
+  }
+
+  /** The clean-up of ended live chats deletes the whole account. */
+  @ParameterizedTest
+  @EnumSource(
+      value = SessionStatus.class,
+      names = {"DONE", "IN_ARCHIVE"})
+  void registeredCounsellingThatIsOverIsNotDeletedWithTheEndedChat(SessionStatus over) {
+    var anna = adviceSeeker();
+    var ended = session(anna, HOME, RegistrationType.ANONYMOUS, true);
+    var counselling = session(anna, OTHER, RegistrationType.REGISTERED, false);
+    end(ended, SessionStatus.DONE);
+    end(counselling, over);
+
+    assertThat(liveChatClaims.claimOverdueCleanup(anna, afterTwoDays())).isFalse();
+    assertThat(claims.existsById(anna)).isFalse();
+  }
+
+  @Test
+  void aGuestWithNothingButEndedChatsIsStillDeleted() {
+    var guest = adviceSeeker();
+    end(session(guest, HOME, RegistrationType.ANONYMOUS, true), SessionStatus.DONE);
+    end(session(guest, OTHER, RegistrationType.ANONYMOUS, true), SessionStatus.IN_ARCHIVE);
+
+    assertThat(liveChatClaims.claimOverdueCleanup(guest, afterTwoDays())).isTrue();
+  }
+
+  private static LiveChatSchedule afterTwoDays() {
+    return new LiveChatSchedule(SettingTimeline.always(Duration.ofHours(48)), LocalDateTime.now());
+  }
+
+  private void end(Long sessionId, SessionStatus status) {
+    jdbc.update(
+        "UPDATE session SET status = ?, update_date = ? WHERE id = ?",
+        status.getValue(),
+        LONG_AGO,
+        sessionId);
   }
 
   private SessionStatus statusOf(Long sessionId) {

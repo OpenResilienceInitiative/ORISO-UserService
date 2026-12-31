@@ -14,6 +14,7 @@ import de.caritas.cob.userservice.api.model.User;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
 import de.caritas.cob.userservice.api.service.livechat.LiveChatAccountClaimService;
 import de.caritas.cob.userservice.api.service.livechat.LiveChatPeriods;
+import de.caritas.cob.userservice.api.service.livechat.LiveChatSchedule;
 import jakarta.transaction.Transactional;
 import java.util.List;
 import java.util.Set;
@@ -52,12 +53,12 @@ public class DeactivateAnonymousUserService {
             .map(Session::getUser)
             .map(User::getUserId)
             .distinct()
-            .filter(this::tryClaimCleanup)
+            .filter(userId -> tryClaimCleanup(userId, schedule))
             .collect(Collectors.toSet());
     var chatsOfKeptAccounts =
         staleAnonymousSessions.stream()
             .filter(session -> !claimedUsers.contains(session.getUser().getUserId()))
-            .filter(this::endsWithoutTheAccount)
+            .filter(session -> endsWithoutTheAccount(session, schedule))
             .collect(Collectors.toSet());
     staleAnonymousSessions.removeIf(
         session -> !claimedUsers.contains(session.getUser().getUserId()));
@@ -67,16 +68,16 @@ public class DeactivateAnonymousUserService {
     performSessionDeactivationActions(chatsOfKeptAccounts);
   }
 
-  private boolean endsWithoutTheAccount(Session session) {
+  private boolean endsWithoutTheAccount(Session session, LiveChatSchedule schedule) {
     var userId = session.getUser().getUserId();
     // A kept account's written counselling is no live chat and never goes stale here.
     return (session.getRegistrationType() == ANONYMOUS && claims.accountWasKept(userId))
-        || claims.keepsLoginForOtherCounselling(userId);
+        || claims.keepsLoginForOtherCounselling(userId, schedule);
   }
 
-  private boolean tryClaimCleanup(String userId) {
+  private boolean tryClaimCleanup(String userId, LiveChatSchedule schedule) {
     try {
-      return claims.claimCleanup(userId);
+      return claims.claimCleanup(userId, schedule);
     } catch (RuntimeException exception) {
       log.warn(
           "Cleanup claim failed; user skipped. Failure type: {}",

@@ -946,7 +946,8 @@ public interface SessionRepository extends CrudRepository<Session, Long>, Sessio
       @Param("anonymousRegistrationType") RegistrationType anonymousRegistrationType);
 
   /**
-   * The ended live chats of guests who kept their account. Read without locks; {@code
+   * The ended live chats that may go without the account: the guest kept it, or has other
+   * conversations as well (ORISO-Frontend#3066). Read without locks; {@code
    * LiveChatAccountClaimService#claimOverdueChatOfKeptAccount} checks each one again.
    */
   @Query(
@@ -954,8 +955,9 @@ public interface SessionRepository extends CrudRepository<Session, Long>, Sessio
       SELECT s.id AS id, s.updateDate AS updateDate FROM Session s
       WHERE s.status IN :statuses
         AND s.registrationType = de.caritas.cob.userservice.api.model.Session.RegistrationType.ANONYMOUS
-        AND EXISTS (SELECT 1 FROM LiveChatAccountClaim claim WHERE claim.userId = s.user.userId
+        AND (EXISTS (SELECT 1 FROM LiveChatAccountClaim claim WHERE claim.userId = s.user.userId
           AND claim.lifecycle = de.caritas.cob.userservice.api.service.livechat.LiveChatAccountLifecycle.PROMOTED)
+          OR EXISTS (SELECT 1 FROM Session other WHERE other.user = s.user AND other.id <> s.id))
       """)
   List<EndedLiveChat> findEndedLiveChatsOfKeptAccounts(
       @Param("statuses") Set<SessionStatus> statuses);

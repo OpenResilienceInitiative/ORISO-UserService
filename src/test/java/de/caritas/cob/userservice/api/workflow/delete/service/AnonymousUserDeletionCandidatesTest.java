@@ -26,6 +26,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
@@ -129,6 +130,26 @@ class AnonymousUserDeletionCandidatesTest {
     assertKept(overdue, SessionStatus.IN_ARCHIVE, overdue, SessionStatus.IN_PROGRESS);
     assertKept(overdue, SessionStatus.IN_ARCHIVE, recent, SessionStatus.DONE);
     assertKept(recent, SessionStatus.IN_ARCHIVE, overdue, SessionStatus.DONE);
+  }
+
+  /** ORISO-UserService#2063 review: only the live chat is over for good, not the counselling. */
+  @ParameterizedTest
+  @EnumSource(
+      value = SessionStatus.class,
+      names = {"DONE", "IN_ARCHIVE"})
+  void findOverdueAnonymousUserIds_Should_keepAUser_When_registeredCounsellingIsOverToo(
+      SessionStatus over) {
+    User user = anonymousUser();
+    var chat = createSessionForUser(user, overdueUpdateDate(), SessionStatus.DONE);
+    chat.setRegistrationType(RegistrationType.ANONYMOUS);
+    var counselling = createSessionForUser(user, overdueUpdateDate(), over);
+    counselling.setId(99L);
+    counselling.setRegistrationType(RegistrationType.REGISTERED);
+    user.setSessions(Set.of(chat, counselling));
+    when(sessionRepository.findByStatusInAndRegistrationType(any(), any()))
+        .thenReturn(List.of(chat));
+
+    assertThat(deletionCandidates.findOverdueAnonymousUserIds(schedule())).isEmpty();
   }
 
   private void assertKept(

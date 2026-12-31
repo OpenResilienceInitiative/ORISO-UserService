@@ -65,20 +65,9 @@ public class AnonymousUserDeletionCandidates {
     return session -> {
       Set<Session> userSessions = session.getUser().getSessions();
       return CollectionUtils.isEmpty(userSessions)
-          || (allSessionsAreOver(userSessions)
-              && allSessionsAreDue(schedule, userSessions)
+          || (LiveChatRetention.endsTheAccount(userSessions, schedule)
               // Chats archived before the clean-up of archived chats started stay (#2856).
               && userSessions.stream().noneMatch(keptSinceBeforeTheCleanupStarted));
     };
-  }
-
-  private boolean allSessionsAreOver(Set<Session> sessions) {
-    return sessions.stream()
-        .map(Session::getStatus)
-        .allMatch(LiveChatRetention.RETAINED_STATES::contains);
-  }
-
-  private boolean allSessionsAreDue(LiveChatSchedule schedule, Set<Session> sessions) {
-    return sessions.stream().map(Session::getUpdateDate).allMatch(schedule::isDue);
   }
 }

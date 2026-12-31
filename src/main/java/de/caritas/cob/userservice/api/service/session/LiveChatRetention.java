@@ -7,6 +7,7 @@ import de.caritas.cob.userservice.api.model.Session.SessionStatus;
 import de.caritas.cob.userservice.api.service.livechat.LiveChatPeriods;
 import de.caritas.cob.userservice.api.service.livechat.LiveChatSchedule;
 import java.time.LocalDateTime;
+import java.util.Collection;
 import java.util.Optional;
 import java.util.Set;
 
@@ -15,7 +16,8 @@ import java.util.Set;
  * the counsellor archived (IN_ARCHIVE) is removed by the anonymous clean-up a period after its last
  * status change (session.update_date, set by the database). The platform admin sets the period in
  * the "Löschen" card ({@link LiveChatPeriods#deletion()}, at the latest 48 hours). It also applies
- * when the guest kept the account; then only the chat goes.
+ * when the account stays, because the guest kept it or has other conversations; then only the chat
+ * goes.
  */
 public final class LiveChatRetention {
 
@@ -24,6 +26,21 @@ public final class LiveChatRetention {
       Set.of(SessionStatus.DONE, SessionStatus.IN_ARCHIVE);
 
   private LiveChatRetention() {}
+
+  /**
+   * Whether an account with these conversations goes as a whole: guest chats only, every one over
+   * and due. Counselling of a registered advice seeker keeps the account, archived or not
+   * (ORISO-Frontend#3066); an overdue live chat next to it goes on its own.
+   */
+  public static boolean endsTheAccount(
+      Collection<Session> conversations, LiveChatSchedule schedule) {
+    return conversations.stream()
+        .allMatch(
+            session ->
+                session.getRegistrationType() != RegistrationType.REGISTERED
+                    && RETAINED_STATES.contains(session.getStatus())
+                    && schedule.isDue(session.getUpdateDate()));
+  }
 
   /** A guest's Live Chat; legacy rows without modality are recognised by their registration. */
   public static boolean isLiveChat(Session session) {

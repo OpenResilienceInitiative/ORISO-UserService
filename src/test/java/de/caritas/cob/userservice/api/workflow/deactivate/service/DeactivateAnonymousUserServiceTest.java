@@ -2,6 +2,7 @@ package de.caritas.cob.userservice.api.workflow.deactivate.service;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
@@ -70,7 +71,7 @@ class DeactivateAnonymousUserServiceTest {
                     SettingTimeline.always(Duration.ofMinutes(DEACTIVATE_PERIOD_MINUTES + 1)),
                     LocalDateTime.now()));
     ensureSessionActionMocks();
-    lenient().when(claims.claimCleanup(anyString())).thenReturn(true);
+    lenient().when(claims.claimCleanup(anyString(), any())).thenReturn(true);
   }
 
   @SuppressWarnings("unchecked")
@@ -270,7 +271,7 @@ class DeactivateAnonymousUserServiceTest {
     var user = createUserWithSingleSession(LocalDateTime.now().minusDays(2));
     when(sessionRepository.findLiveChatSessionsByStatusIn(any(), any()))
         .thenReturn(new ArrayList<>(user.getSessions()));
-    when(claims.claimCleanup("user id")).thenReturn(false);
+    when(claims.claimCleanup(eq("user id"), any())).thenReturn(false);
     var action = mock(DeactivateKeycloakUserActionCommand.class);
     when(actionsRegistry.buildContainerForType(User.class))
         .thenReturn(new ActionContainer<>(Set.of(action)));
@@ -291,7 +292,7 @@ class DeactivateAnonymousUserServiceTest {
     written.setRegistrationType(RegistrationType.REGISTERED);
     when(sessionRepository.findLiveChatSessionsByStatusIn(any(), any()))
         .thenReturn(List.of(chat, written));
-    when(claims.claimCleanup("user id")).thenReturn(false);
+    when(claims.claimCleanup(eq("user id"), any())).thenReturn(false);
     when(claims.accountWasKept("user id")).thenReturn(true);
     var action = mock(DeactivateKeycloakUserActionCommand.class);
     when(actionsRegistry.buildContainerForType(User.class))
@@ -315,8 +316,8 @@ class DeactivateAnonymousUserServiceTest {
     chat.setRegistrationType(RegistrationType.REGISTERED);
     chat.setAnonymousStyle(true);
     when(sessionRepository.findLiveChatSessionsByStatusIn(any(), any())).thenReturn(List.of(chat));
-    when(claims.claimCleanup("user id")).thenReturn(false);
-    when(claims.keepsLoginForOtherCounselling("user id")).thenReturn(true);
+    when(claims.claimCleanup(eq("user id"), any())).thenReturn(false);
+    when(claims.keepsLoginForOtherCounselling(eq("user id"), any())).thenReturn(true);
     var action = mock(DeactivateKeycloakUserActionCommand.class);
     when(actionsRegistry.buildContainerForType(User.class))
         .thenReturn(new ActionContainer<>(Set.of(action)));
