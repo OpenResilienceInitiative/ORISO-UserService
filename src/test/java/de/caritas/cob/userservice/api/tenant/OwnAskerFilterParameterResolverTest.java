@@ -56,13 +56,19 @@ class OwnAskerFilterParameterResolverTest {
     assertThat(isActingWithFurtherRole("somebody-else")).isFalse();
   }
 
+  /** Authorization also reads client roles and {@code ROLE_} names, so the boundary must too. */
   @Test
-  void aClientRoleCountsLikeARealmRole() {
-    signIn(
+  void aStaffRoleCountsWhereverTheTokenNamesIt() {
+    signInWithClaims(
         Map.of(
             "realm_access", Map.of("roles", List.of("user")),
             "resource_access", Map.of("app", Map.of("roles", List.of("consultant")))));
     assertThat(resolver.get()).isEmpty();
+    assertThat(isActingWithFurtherRole("caller")).isTrue();
+
+    signInWith(List.of("user", "ROLE_TENANT_ADMIN"));
+    assertThat(resolver.get()).isEmpty();
+    assertThat(isActingWithFurtherRole("caller")).isTrue();
   }
 
   @Test
@@ -81,10 +87,10 @@ class OwnAskerFilterParameterResolverTest {
   }
 
   private static void signInWith(List<String> roles) {
-    signIn(Map.of("realm_access", Map.of("roles", roles)));
+    signInWithClaims(Map.of("realm_access", Map.of("roles", roles)));
   }
 
-  private static void signIn(Map<String, Object> claims) {
+  private static void signInWithClaims(Map<String, Object> claims) {
     var token =
         Jwt.withTokenValue("token")
             .header("alg", "none")

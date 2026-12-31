@@ -2,6 +2,7 @@ package de.caritas.cob.userservice.api.tenant;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.anything;
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withStatus;
@@ -9,6 +10,7 @@ import static org.springframework.test.web.client.response.MockRestResponseCreat
 
 import de.caritas.cob.userservice.api.adapters.keycloak.KeycloakService;
 import de.caritas.cob.userservice.api.adapters.matrix.MatrixSynapseService;
+import de.caritas.cob.userservice.api.manager.consultingtype.ConsultingTypeManager;
 import de.caritas.cob.userservice.api.model.Admin.AdminType;
 import de.caritas.cob.userservice.api.model.Consultant;
 import de.caritas.cob.userservice.api.model.EventNotification;
@@ -21,6 +23,8 @@ import de.caritas.cob.userservice.api.port.out.SessionRepository;
 import de.caritas.cob.userservice.api.port.out.UserAgencyRepository;
 import de.caritas.cob.userservice.api.port.out.UserRepository;
 import de.caritas.cob.userservice.api.service.session.DeletionNoticeService;
+import de.caritas.cob.userservice.consultingtypeservice.generated.web.model.ExtendedConsultingTypeResponseDTO;
+import de.caritas.cob.userservice.consultingtypeservice.generated.web.model.GroupChatDTO;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -28,11 +32,13 @@ import java.net.http.HttpResponse;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.stream.StreamSupport;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -41,11 +47,14 @@ import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.context.annotation.Import;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.security.oauth2.jwt.JwtDecoder;
+import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.web.client.ExpectedCount;
 import org.springframework.test.web.client.MockRestServiceServer;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -83,6 +92,7 @@ class AdditionalRequestAtAnotherTenantIT {
   @Autowired private EventNotificationRepository notifications;
   @Autowired private DeletionNoticeService deletionNotices;
   @Autowired private PlatformTransactionManager transactions;
+  @MockitoSpyBean private ConsultingTypeManager consultingTypes;
 
   @Autowired
   @Qualifier("restTemplate")
@@ -93,7 +103,6 @@ class AdditionalRequestAtAnotherTenantIT {
   @MockitoBean private MatrixSynapseService matrix;
   private MockRestServiceServer downstream;
   private boolean otherTenantActive = true;
-  private boolean groupChatConsultingType = false;
 
   private User asker;
   private Session homeSession;
@@ -142,9 +151,7 @@ class AdditionalRequestAtAnotherTenantIT {
       return "[" + agencyObject(HOME_AGENCY, HOME) + "," + agencyObject(OTHER_AGENCY, OTHER) + "]";
     }
     if (path.endsWith("/consultingtypes/1/extended")) {
-      return "{\"id\":1,\"registration\":{},\"groupChat\":{\"isGroupChat\":"
-          + groupChatConsultingType
-          + "}}";
+      return "{\"id\":1,\"registration\":{},\"groupChat\":{\"isGroupChat\":false}}";
     }
     if (path.equals("/tenant/public/single") || path.equals("/tenant/public/id/41")) {
       return "{\"id\":41,\"subdomain\":\"synthetic41\",\"active\":true}";
@@ -311,55 +318,112 @@ class AdditionalRequestAtAnotherTenantIT {
             send("GET", "/users/sessions/" + createdSessionId + "/appointments", "").statusCode())
         .isEqualTo(404);
     // The guards of calls and message events look the conversation up by its room.
-    assertThat(Tenants.in(HOME, () -> sessions.findByMatrixRoomId(ROOM))).isEmpty();
+    assertThat(roomSeenBy("user")).isPresent();
+    assertThat(roomSeenBy("user", staffRole)).isEmpty();
     assertThatAnnouncingReachesNobody("$staff");
   }
 
   /**
    * Product decision of 31 December 2026: such an account could neither find nor write in the new
-   * conversation, so the request is refused before anything is stored.
+   * conversation, so the request is refused before anything is stored. A platform admin acts in the
+   * technical tenant (0), where the filter is off.
    */
   @ParameterizedTest
-  @ValueSource(strings = {"consultant", "restricted-agency-admin", "single-tenant-admin"})
-  void anAccountWithAnyStaffRoleSendsNoRequestToAnotherTenant(String staffRole) throws Exception {
-    signIn(asker.getUserId(), asker.getUsername(), HOME, "user", staffRole);
-
+  @CsvSource({
+    "consultant,41",
+    "restricted-agency-admin,41",
+    "single-tenant-admin,41",
+    "agency-admin tenant-admin,0"
+  })
+  void anAccountWithAnyStaffRoleSendsRequestsOnlyInItsOwnTenant(String staffRoles, long actingIn)
+      throws Exception {
+    var roles = ("user " + staffRoles).split(" ");
     for (var isGroupChat : List.of(false, true)) {
-      groupChatConsultingType = isGroupChat;
+      useGroupChatConsultingType(isGroupChat);
       for (var endpoint : List.of("session", "consultingType")) {
-        var refused = send("POST", "/users/askers/" + endpoint + "/new", request(OTHER_AGENCY));
-        assertThat(refused.statusCode()).as(endpoint + refused.body()).isEqualTo(403);
+        var path = "/users/askers/" + endpoint + "/new";
+        var person = fixtures.adviceSeeker(HOME);
+        signIn(person.getUserId(), person.getUsername(), actingIn, roles);
+        try {
+          var refused = send("POST", path, request(OTHER_AGENCY));
+          assertThat(refused.statusCode()).as(path + refused.body()).isEqualTo(403);
+          assertThatNothingIsStoredFor(person);
+
+          // The same call at the own centre passes, so the refusal above is about the tenant.
+          created(send("POST", path, request(HOME_AGENCY)));
+          assertThat(Tenants.acrossAll(() -> memberships.findByUser(person)))
+              .hasSize(isGroupChat ? 1 : 0);
+        } finally {
+          removeRequestsOf(person);
+        }
       }
     }
+  }
 
+  /** Where the account belongs is unknown, so the centre cannot be shown to be its own. */
+  @Test
+  void aPlatformAdminsAccountWithoutATenantSendsNoRequestToAnotherTenant() throws Exception {
+    var person = fixtures.adviceSeeker(HOME);
+    person.setTenantId(null);
+    Tenants.acrossAll(() -> users.save(person));
+    assertThat(Tenants.acrossAll(() -> users.findById(person.getUserId())).orElseThrow())
+        .extracting(User::getTenantId)
+        .isNull();
+    signIn(person.getUserId(), person.getUsername(), 0L, "user", "agency-admin", "tenant-admin");
+    try {
+      var refused = send("POST", "/users/askers/session/new", request(OTHER_AGENCY));
+
+      assertThat(refused.statusCode()).as(refused.body()).isEqualTo(403);
+      assertThatNothingIsStoredFor(person);
+    } finally {
+      removeRequestsOf(person);
+    }
+  }
+
+  /** A group chat type stores the membership before the conversation; a refusal leaves neither. */
+  @Test
+  void aRefusedGroupChatRequestLeavesNoMembership() throws Exception {
+    useGroupChatConsultingType(true);
+    otherTenantActive = false;
+    var person = fixtures.adviceSeeker(HOME);
+    signIn(person.getUserId(), person.getUsername(), HOME, "user");
+    try {
+      var refused = send("POST", "/users/askers/session/new", request(OTHER_AGENCY));
+
+      assertThat(refused.statusCode()).as(refused.body()).isEqualTo(403);
+      assertThatNothingIsStoredFor(person);
+    } finally {
+      removeRequestsOf(person);
+    }
+  }
+
+  /** The shared test configuration answers consulting types itself, always without group chat. */
+  private void useGroupChatConsultingType(boolean isGroupChat) {
+    doAnswer(
+            call -> {
+              var type = (ExtendedConsultingTypeResponseDTO) call.callRealMethod();
+              return type.groupChat(new GroupChatDTO().isGroupChat(isGroupChat));
+            })
+        .when(consultingTypes)
+        .getConsultingTypeSettings(anyString());
+  }
+
+  private void assertThatNothingIsStoredFor(User person) {
     Tenants.acrossAll(
         () -> {
-          assertThat(sessions.findByUserUserId(asker.getUserId()))
-              .extracting(Session::getId)
-              .containsExactly(homeSession.getId());
-          assertThat(memberships.findByUser(asker)).isEmpty();
+          assertThat(sessions.findByUserUserId(person.getUserId())).isEmpty();
+          assertThat(memberships.findByUser(person)).isEmpty();
         });
   }
 
-  /** Platform admins act in the technical tenant, where the filter is off. */
-  @Test
-  void anAccountThatIsAlsoAPlatformAdminSendsNoRequestToAnotherTenant() throws Exception {
-    signIn(asker.getUserId(), asker.getUsername(), 0L, "user", "tenant-admin");
-
-    var refused = send("POST", "/users/askers/session/new", request(OTHER_AGENCY));
-
-    assertThat(refused.statusCode()).as(refused.body()).isEqualTo(403);
-    assertThat(Tenants.acrossAll(() -> sessions.findByUserUserId(asker.getUserId()))).hasSize(1);
-  }
-
-  @Test
-  void anAccountWithAStaffRoleStillSendsRequestsInItsOwnTenant() throws Exception {
-    signIn(asker.getUserId(), asker.getUsername(), HOME, "user", "consultant");
-
-    createdSessionId = created(send("POST", "/users/askers/session/new", request(HOME_AGENCY)));
-
-    var stored = Tenants.acrossAll(() -> sessions.findById(createdSessionId)).orElseThrow();
-    assertThat(stored.getTenantId()).isEqualTo(HOME);
+  private void removeRequestsOf(User person) {
+    Tenants.acrossAll(
+        () -> {
+          memberships.deleteAll(memberships.findByUser(person));
+          sessions
+              .findByUserUserId(person.getUserId())
+              .forEach(session -> sessions.deleteById(session.getId()));
+        });
   }
 
   /** The account goes with all its chats, so the counsellors of both Träger are told. */
@@ -402,6 +466,18 @@ class AdditionalRequestAtAnotherTenantIT {
             notifications.deleteByRecipientUserId(homeCounsellor.getId());
             notifications.deleteByRecipientUserId(otherCounsellor.getId());
           });
+    }
+  }
+
+  /** The lookup as the person's own request runs it: in their Träger and with their token. */
+  private Optional<Session> roomSeenBy(String... roles) {
+    var token = token(asker.getUserId(), asker.getUsername(), HOME, roles);
+    SecurityContextHolder.getContext()
+        .setAuthentication(new JwtAuthenticationToken(token, List.of()));
+    try {
+      return Tenants.in(HOME, () -> sessions.findByMatrixRoomId(ROOM));
+    } finally {
+      SecurityContextHolder.clearContext();
     }
   }
 
@@ -599,15 +675,17 @@ class AdditionalRequestAtAnotherTenantIT {
   }
 
   private void signIn(String id, String username, long tenant, String... roles) {
-    when(jwtDecoder.decode("synthetic-token"))
-        .thenReturn(
-            Jwt.withTokenValue("synthetic-token")
-                .header("alg", "none")
-                .subject(id)
-                .claim("username", username)
-                .claim("tenantId", tenant)
-                .claim("realm_access", Map.of("roles", List.of(roles)))
-                .build());
+    when(jwtDecoder.decode("synthetic-token")).thenReturn(token(id, username, tenant, roles));
+  }
+
+  private static Jwt token(String id, String username, long tenant, String... roles) {
+    return Jwt.withTokenValue("synthetic-token")
+        .header("alg", "none")
+        .subject(id)
+        .claim("username", username)
+        .claim("tenantId", tenant)
+        .claim("realm_access", Map.of("roles", List.of(roles)))
+        .build();
   }
 
   private HttpResponse<String> send(String method, String path, String body) throws Exception {
