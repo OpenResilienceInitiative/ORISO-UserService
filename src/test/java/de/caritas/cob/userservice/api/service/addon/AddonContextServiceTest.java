@@ -254,6 +254,31 @@ class AddonContextServiceTest {
   }
 
   @Test
+  void askerSeesEachCounsellorOnce_andNoneOfAnExcludedConversation() {
+    var asker = new User();
+    asker.setUserId(ASKER_ID);
+    asker.setTenantId(1L);
+    var second = counsellor("second");
+    var elsewhere = counsellor("elsewhere");
+    var former = counsellor("former");
+    var deleted = session(4L, 7L, former, SessionStatus.DONE, 1L);
+    deleted.setDeleteDate(java.time.LocalDateTime.now());
+    when(userRepository.findByUserIdAndDeleteDateIsNull(ASKER_ID)).thenReturn(Optional.of(asker));
+    when(sessionRepository.findByUserUserId(ASKER_ID))
+        .thenReturn(
+            List.of(
+                session(1L, 7L, consultant, SessionStatus.IN_PROGRESS, 1L),
+                session(2L, 8L, second, SessionStatus.IN_PROGRESS, 1L),
+                session(3L, 9L, elsewhere, SessionStatus.IN_PROGRESS, 2L),
+                deleted,
+                session(5L, 7L, consultant, SessionStatus.DONE, 1L)));
+
+    assertThat(service.contextOf(ASKER_ID, 1L).consultants())
+        .extracting("id")
+        .containsExactly(CONSULTANT_ID, "second");
+  }
+
+  @Test
   void legacyRowsWithoutTenantBelongToTenantOne() {
     var asker = new User();
     asker.setUserId(ASKER_ID);
@@ -277,6 +302,14 @@ class AddonContextServiceTest {
         .isInstanceOf(BadRequestException.class);
     assertThatThrownBy(() -> service.contextOf(ASKER_ID, 0L))
         .isInstanceOf(BadRequestException.class);
+  }
+
+  private static Consultant counsellor(String id) {
+    var counsellor = new Consultant();
+    counsellor.setId(id);
+    counsellor.setFirstName(id);
+    counsellor.setLastName("Test");
+    return counsellor;
   }
 
   private static Session session(

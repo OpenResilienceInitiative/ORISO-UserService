@@ -95,6 +95,9 @@ class TopicDuplicateServiceTest {
     assertThat(service.olderActiveSameTopicSessions(accepted)).isEmpty();
     accepted.setTenantId(41L);
     assertThat(service.olderActiveSameTopicSessions(accepted)).containsExactly(old);
+    service.notifyDuplicateStarted(2L);
+    verify(eventNotificationService).createTopicDuplicateStartedNotification(old, 2L);
+    verify(systemMessages).postSystemMessage(eq(old), anyString(), eq(false));
     old.setTenantId(1L);
     accepted.setTenantId(null);
     assertThat(service.olderActiveSameTopicSessions(accepted)).containsExactly(old);

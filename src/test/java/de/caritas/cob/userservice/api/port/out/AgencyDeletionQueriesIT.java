@@ -201,6 +201,22 @@ class AgencyDeletionQueriesIT {
         .isEqualTo(2L);
   }
 
+  /** A row without a Träger is Träger 1's, also against the centre's Träger. */
+  @Test
+  void previewCounts_Should_countALegacyAccountForACentreOfTenantOne() {
+    var legacy = asker();
+    legacy.setTenantId(null);
+    session(legacy, AGENCY, SessionStatus.IN_PROGRESS, null).setTenantId(null);
+    var second = asker();
+    second.setTenantId(2L);
+    session(second, AGENCY, SessionStatus.IN_PROGRESS, null);
+    entityManager.flush();
+
+    assertThat(userRepository.countActiveAdviceSeekersOnlyInAgency(AGENCY, 1L, null)).isEqualTo(1L);
+    // Kept: the second Träger's account and the three of TENANT with a session here.
+    assertThat(sessionRepository.countSessionsOfKeptAdviceSeekers(AGENCY, 1L, null)).isEqualTo(4L);
+  }
+
   /** Its owner's Träger says nothing about whose a group chat is. */
   @Test
   void groupChatsAreFoundByTheirCentres_whateverTheTraegerOfTheOwner() {

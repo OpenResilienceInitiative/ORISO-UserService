@@ -140,6 +140,8 @@ class AdviceSeekerTenantMoveIT {
     assertThat(sessions.findById(here).orElseThrow().getTenantId()).isEqualTo(DELETED);
     assertThat(isMarked(older)).isFalse();
     assertThat(isMarked(newest)).isFalse();
+    assertThat(sessions.findById(older).orElseThrow().getTenantId()).isEqualTo(OTHER);
+    assertThat(sessions.findById(newest).orElseThrow().getTenantId()).isEqualTo(NEWEST);
     verify(identity).updateTenant(anna, NEWEST);
     // Somebody else at the same Träger is not touched.
     assertThat(isMarked(bens)).isFalse();

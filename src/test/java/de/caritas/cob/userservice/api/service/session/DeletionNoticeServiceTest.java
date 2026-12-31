@@ -110,6 +110,33 @@ class DeletionNoticeServiceTest {
   }
 
   @Test
+  void insideATransaction_theAccountIsLookedUpAcrossAllTenantsAfterTheCommit() {
+    var tenantsOfTheLookup = new ArrayList<Long>();
+    when(sessionRepository.findByUserUserId("asker-1"))
+        .thenAnswer(
+            i -> {
+              tenantsOfTheLookup.add(TenantContext.getCurrentTenant());
+              return List.of();
+            });
+    TransactionSynchronizationManager.initSynchronization();
+
+    TenantContext.runIn(
+        5L,
+        () -> {
+          service.accountDeletionScheduled(user(NOW_UTC.plusHours(48)));
+          service.accountDeletionCancelled(user(null));
+          assertThat(tenantsOfTheLookup).isEmpty();
+
+          TransactionSynchronizationManager.getSynchronizations()
+              .forEach(TransactionSynchronization::afterCommit);
+          assertThat(TenantContext.getCurrentTenant()).isEqualTo(5L);
+        });
+
+    assertThat(tenantsOfTheLookup)
+        .containsExactly(TenantContext.TECHNICAL_TENANT_ID, TenantContext.TECHNICAL_TENANT_ID);
+  }
+
+  @Test
   void aChatDueBeforeItsDeletedAccount_keepsTheEarlierDate() {
     var chat = session(7L, ConversationType.AGENCY_COUNSELLING);
     chat.setDeletionDueAt(NOW_UTC.plusHours(3));
