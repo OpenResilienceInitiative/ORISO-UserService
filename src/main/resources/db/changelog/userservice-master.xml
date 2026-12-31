@@ -372,5 +372,7 @@
   <include file="db/changelog/changeset/20261228_supervision_adder_replaced_2974/changeSet.xml"/>
   <include file="db/changelog/changeset/20261229_circle_cancellation_notice_2974/changeSet.xml"/>
   <include file="db/changelog/changeset/20261225_call_decline_reply_fe2584/changeSet.xml"/>
+  <include file="db/changelog/changeset/20261222_live_chat_end_setting_1366/changeSet.xml"/>
+  <include file="db/changelog/changeset/20261223_live_chat_retention_carry_over_1366/changeSet.xml"/>
   <include file="db/changelog/changeset/20261222_media_ai_consent_2976/changeSet.xml"/>
 </databaseChangeLog>

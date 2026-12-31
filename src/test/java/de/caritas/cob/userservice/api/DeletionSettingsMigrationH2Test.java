@@ -25,6 +25,7 @@ class DeletionSettingsMigrationH2Test {
       List.of(
           "db/changelog/changeset/20261211_deletion_settings_config_log_adr049/changeSet.xml",
           "db/changelog/changeset/20261222_case_handover_retention_setting_1115/changeSet.xml",
+          "db/changelog/changeset/20261222_live_chat_end_setting_1366/changeSet.xml",
           "db/changelog/changeset/20261223_account_read_window_setting_2974/changeSet.xml",
           "db/changelog/changeset/20261223_staff_account_deletion_2974/changeSet.xml");
 
