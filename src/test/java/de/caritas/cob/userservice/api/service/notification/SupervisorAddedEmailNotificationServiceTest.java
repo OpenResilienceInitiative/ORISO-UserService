@@ -144,8 +144,10 @@ class SupervisorAddedEmailNotificationServiceTest {
     var session = session(ConversationType.AGENCY_COUNSELLING);
     session.setTenantId(9L);
     when(sessions.findById(42L)).thenReturn(Optional.of(session));
+    var conversationRoute =
+        new TenantSystemEmailRouteService.Route(TenantSystemEmailRouteService.Mode.OWN, "#990000");
     when(emailRoutes.resolve(8L)).thenReturn(Optional.of(routeSettings()));
-    when(emailRoutes.resolve(9L)).thenReturn(Optional.of(routeSettings()));
+    when(emailRoutes.resolve(9L)).thenReturn(Optional.of(conversationRoute));
     traegerSettings(8L, new Settings().featureAskerEmailEnabled(false));
     traegerSettings(9L, new Settings().featureAskerEmailEnabled(true));
 
@@ -153,8 +155,10 @@ class SupervisorAddedEmailNotificationServiceTest {
       service.notifySupervisorAdded(askerOfTenant(8L), supervisorWithMail(), 42L, null, null);
     else service.notifySupervisorRemoved(askerOfTenant(8L), supervisorWithMail(), 42L, null, null);
 
-    verify(emailDelivery).send(eq(9L), any(), any(), eq("asker@example.org"), any());
-    verify(emailDelivery).send(eq(9L), any(), any(), eq("supervisor@example.org"), any());
+    verify(emailDelivery)
+        .send(eq(9L), eq(conversationRoute), any(), eq("asker@example.org"), any());
+    verify(emailDelivery)
+        .send(eq(9L), eq(conversationRoute), any(), eq("supervisor@example.org"), any());
     verify(emailDelivery, never()).send(eq(8L), any(), any(), any(), any());
   }
 

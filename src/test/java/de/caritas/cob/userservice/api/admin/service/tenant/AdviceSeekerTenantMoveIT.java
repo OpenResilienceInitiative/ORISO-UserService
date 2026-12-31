@@ -301,6 +301,39 @@ class AdviceSeekerTenantMoveIT {
     order.verify(identity).updateTenant(anna, DELETED);
   }
 
+  /** The identity provider has taken the new Träger over, then the database does not commit. */
+  @Test
+  void theIdentityProviderGoesBackWhenTheDatabaseDoesNotCommit() {
+    var anna = adviceSeeker();
+    var here = session(anna, DELETED, LONG_AGO);
+    session(anna, OTHER, LONG_AGO);
+    var tenantsAtTheIdentityProvider = new ArrayList<Long>();
+    doAnswer(
+            call -> {
+              tenantsAtTheIdentityProvider.add(call.getArgument(1));
+              if (tenantsAtTheIdentityProvider.size() == 1) {
+                TransactionSynchronizationManager.registerSynchronization(
+                    new TransactionSynchronization() {
+                      @Override
+                      public void beforeCommit(boolean readOnly) {
+                        throw new IllegalStateException("commit failed");
+                      }
+                    });
+              }
+              return null;
+            })
+        .when(identity)
+        .updateTenant(any(), any());
+
+    assertThatThrownBy(() -> move.moveAwayFrom(anna, DELETED))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessage("commit failed");
+
+    assertThat(tenantOf(anna)).isEqualTo(DELETED);
+    assertThat(isMarked(here)).isFalse();
+    assertThat(tenantsAtTheIdentityProvider).containsExactly(OTHER, DELETED);
+  }
+
   /**
    * Decided on ORISO-Frontend#3066: a self-help group at another Träger counts like counselling.
    */

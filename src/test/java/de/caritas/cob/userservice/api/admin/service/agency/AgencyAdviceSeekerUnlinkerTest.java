@@ -160,6 +160,33 @@ class AgencyAdviceSeekerUnlinkerTest {
     assertThat(tenantOfTheQuestion.get()).isEqualTo(TenantContext.TECHNICAL_TENANT_ID);
   }
 
+  /** ORISO-Frontend#3066: no conversation and no membership elsewhere, only the group chat. */
+  @Test
+  void unlink_Should_keepTheAccount_When_onlyAGroupChatElsewhereIsLeft() {
+    when(userRepository.findByUserIdForUpdate(USER)).thenReturn(Optional.of(registeredHere()));
+    when(sessionRepository.hasActiveSessionOutsideAgency(USER, AGENCY)).thenReturn(false);
+    when(userAgencyRepository.hasMembershipOutsideAgency(USER, AGENCY)).thenReturn(false);
+    var tenantOfTheQuestion = new java.util.concurrent.atomic.AtomicReference<Long>();
+    when(userRepository.isInGroupChatOutsideAgency(USER, AGENCY))
+        .thenAnswer(
+            call -> {
+              tenantOfTheQuestion.set(TenantContext.getCurrentTenant());
+              return true;
+            });
+    when(sessionRepository.markSessionsOfUserInAgencyForDeletion(USER, AGENCY, NOW)).thenReturn(1);
+
+    // Unconfirmed: only what is asked about other centres reaches beyond the caller's Träger.
+    TenantContext.setCurrentTenant(CENTRE_TENANT);
+    try {
+      assertThat(unlinker.unlink(USER, AGENCY, UNCONFIRMED, NOW)).isEqualTo(new Kept(1));
+    } finally {
+      TenantContext.clear();
+    }
+
+    assertThat(tenantOfTheQuestion.get()).isEqualTo(TenantContext.TECHNICAL_TENANT_ID);
+    verify(userAgencyRepository).deleteMembershipsOfUserInAgency(USER, AGENCY);
+  }
+
   @Test
   void unlink_Should_keepTheAccountOfAnotherTenant_When_aPlatformAdminDeletesTheCentre() {
     var registeredElsewhere = new User();
