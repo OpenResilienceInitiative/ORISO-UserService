@@ -117,26 +117,18 @@ public class CreateNewSessionFacade {
           extendedConsultingTypeResponseDTO);
     }
 
-    Long sessionId = null;
+    var sessionId =
+        createSessionFacade.createUserSession(
+            convertToUserDTO(userRegistrationDTO),
+            user,
+            extendedConsultingTypeResponseDTO,
+            validationConstraints);
 
     var groupChat = extendedConsultingTypeResponseDTO.getGroupChat();
     if (nonNull(groupChat) && isTrue(groupChat.getIsGroupChat())) {
+      // After the session, whose checks may refuse the centre: a refusal leaves no membership.
       createUserChatRelationFacade.initializeUserChatAgencyRelation(
           convertToUserDTO(userRegistrationDTO), user);
-      // Also create a session for group chat users
-      sessionId =
-          createSessionFacade.createUserSession(
-              convertToUserDTO(userRegistrationDTO),
-              user,
-              extendedConsultingTypeResponseDTO,
-              validationConstraints);
-    } else {
-      sessionId =
-          createSessionFacade.createUserSession(
-              convertToUserDTO(userRegistrationDTO),
-              user,
-              extendedConsultingTypeResponseDTO,
-              validationConstraints);
     }
 
     return new NewRegistrationResponseDto().sessionId(sessionId).status(HttpStatus.CREATED);
