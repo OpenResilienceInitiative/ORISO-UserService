@@ -50,6 +50,9 @@ public class DeleteDatabaseAskerAction implements ActionCommand<AskerDeletionWor
    * counsellor (#1973). Guest clean-ups find their users by session, and those are gone by now, so
    * the kept row is marked for the nightly hard delete to retry.
    *
+   * <p>The same holds while the Keycloak account could not be deleted: without the row no run would
+   * try again. A retry treats an account that is already gone as deleted.
+   *
    * @param actionTarget the {@link AskerDeletionWorkflowDTO} with the {@link User} to delete
    */
   @Override
@@ -60,6 +63,11 @@ public class DeleteDatabaseAskerAction implements ActionCommand<AskerDeletionWor
     }
     if (matrixAccountStillActive(actionTarget)) {
       log.warn("Keeping user account row: the Matrix account could not be deactivated");
+      markForRetry(actionTarget);
+      return;
+    }
+    if (keycloakAccountRemains(actionTarget)) {
+      log.warn("Keeping user account row: the Keycloak account could not be deleted");
       markForRetry(actionTarget);
       return;
     }
@@ -97,6 +105,11 @@ public class DeleteDatabaseAskerAction implements ActionCommand<AskerDeletionWor
                 error ->
                     error.getDeletionTargetType() == DeletionTargetType.MATRIX
                         && matrixUserId.equals(error.getIdentifier()));
+  }
+
+  private static boolean keycloakAccountRemains(AskerDeletionWorkflowDTO actionTarget) {
+    return actionTarget.getDeletionWorkflowErrors().stream()
+        .anyMatch(error -> error.getDeletionTargetType() == DeletionTargetType.KEYCLOAK);
   }
 
   private void markForRetry(AskerDeletionWorkflowDTO actionTarget) {
