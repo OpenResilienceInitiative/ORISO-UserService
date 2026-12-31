@@ -111,6 +111,21 @@ public class CreateSessionFacade {
       User user,
       ExtendedConsultingTypeResponseDTO extendedConsultingTypeResponseDTO,
       List<NewSessionValidationConstraint> validationConstraints) {
+    return createUserSession(
+        userDTO, user, extendedConsultingTypeResponseDTO, validationConstraints, () -> {});
+  }
+
+  /**
+   * As above. {@code beforeStoring} runs once the request has passed every check, right before the
+   * session is stored: what it writes exists for no refused request, and if it fails, no session is
+   * left behind.
+   */
+  public Long createUserSession(
+      UserDTO userDTO,
+      User user,
+      ExtendedConsultingTypeResponseDTO extendedConsultingTypeResponseDTO,
+      List<NewSessionValidationConstraint> validationConstraints,
+      Runnable beforeStoring) {
 
     if (validationConstraints.contains(
         NewSessionValidationConstraint.ONE_SESSION_PER_CONSULTING_TYPE)) {
@@ -126,7 +141,8 @@ public class CreateSessionFacade {
                 user,
                 extendedConsultingTypeResponseDTO,
                 validationConstraints,
-                agencyDTO));
+                agencyDTO,
+                beforeStoring));
   }
 
   private Long createSessionAtAgency(
@@ -134,7 +150,8 @@ public class CreateSessionFacade {
       User user,
       ExtendedConsultingTypeResponseDTO extendedConsultingTypeResponseDTO,
       List<NewSessionValidationConstraint> validationConstraints,
-      AgencyDTO agencyDTO) {
+      AgencyDTO agencyDTO,
+      Runnable beforeStoring) {
     // Before the topic check, so a partly blocked centre names its own reason.
     CentreLegalTextsPolicy.requireReleasedTopic(agencyDTO, userDTO.getMainTopicId());
     verifyAgencyServesMainTopic(userDTO, agencyDTO);
@@ -148,6 +165,7 @@ public class CreateSessionFacade {
       checkIfAlreadyRegisteredToTopicAndSameAgency(
           user, userDTO.getMainTopicId(), agencyDTO.getId());
     }
+    beforeStoring.run();
     var session = initializeSession(userDTO, user, agencyDTO);
 
     try {

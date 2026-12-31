@@ -939,6 +939,69 @@ class CreateSessionFacadeTest {
         userDtoWithMainTopic(mainTopicId), USER, settings, Lists.newArrayList());
   }
 
+  /** ORISO-Frontend#3066: nothing to take back, because a refused request never writes it. */
+  @Test
+  void groupCentreRequest_Should_SaveNoMembership_When_TheSessionIsRefused() {
+    var userAgencies = mock(de.caritas.cob.userservice.api.service.UserAgencyService.class);
+    when(agencyVerifier.getVerifiedAgency(AGENCY_ID, 0)).thenReturn(partlyBlockedAgency());
+
+    assertBlocked(() -> requestAtGroupCentre(userAgencies, 4L));
+
+    verify(userAgencies, never()).saveUserAgency(any());
+    verify(sessionService, never()).initializeSession(any(), any(), any(Boolean.class), any());
+  }
+
+  @Test
+  void groupCentreRequest_Should_SaveTheMembershipBeforeTheSession() {
+    var userAgencies = mock(de.caritas.cob.userservice.api.service.UserAgencyService.class);
+    when(agencyVerifier.getVerifiedAgency(AGENCY_ID, 0)).thenReturn(partlyBlockedAgency());
+    when(sessionService.initializeSession(any(), any(), any(Boolean.class), any()))
+        .thenReturn(SESSION_WITHOUT_CONSULTANT);
+
+    requestAtGroupCentre(userAgencies, TOPIC_ID_SERVED_BY_AGENCY);
+
+    var order = org.mockito.Mockito.inOrder(userAgencies, sessionService);
+    order.verify(userAgencies).saveUserAgency(any());
+    order.verify(sessionService).initializeSession(any(), any(), any(Boolean.class), any());
+  }
+
+  /** A session without its membership would block every further attempt. */
+  @Test
+  void groupCentreRequest_Should_StoreNoSession_When_TheMembershipCannotBeSaved() {
+    var userAgencies = mock(de.caritas.cob.userservice.api.service.UserAgencyService.class);
+    when(userAgencies.saveUserAgency(any()))
+        .thenThrow(
+            new de.caritas.cob.userservice.api.exception.httpresponses.InternalServerErrorException(
+                "database"));
+    when(agencyVerifier.getVerifiedAgency(AGENCY_ID, 0)).thenReturn(partlyBlockedAgency());
+
+    assertThrows(
+        de.caritas.cob.userservice.api.exception.httpresponses.InternalServerErrorException.class,
+        () -> requestAtGroupCentre(userAgencies, TOPIC_ID_SERVED_BY_AGENCY));
+
+    verify(sessionService, never()).initializeSession(any(), any(), any(Boolean.class), any());
+  }
+
+  private void requestAtGroupCentre(
+      de.caritas.cob.userservice.api.service.UserAgencyService userAgencies, Long mainTopicId) {
+    var consultingTypes =
+        mock(de.caritas.cob.userservice.api.manager.consultingtype.ConsultingTypeManager.class);
+    var settings =
+        mock(ExtendedConsultingTypeResponseDTO.class, org.mockito.Answers.RETURNS_DEEP_STUBS);
+    when(settings.getId()).thenReturn(0);
+    when(settings.getGroupChat().getIsGroupChat()).thenReturn(true);
+    when(consultingTypes.getConsultingTypeSettings(any())).thenReturn(settings);
+
+    new CreateNewSessionFacade(
+            consultingTypes,
+            new CreateUserChatRelationFacade(
+                userAgencies,
+                rollbackFacade,
+                mock(org.springframework.data.auditing.AuditingHandler.class)),
+            createSessionFacade)
+        .initializeNewSession(userDtoWithMainTopic(mainTopicId), USER, Lists.newArrayList());
+  }
+
   /** Serves topics 3 and 4; topic 4 has no published legal texts. */
   private static AgencyDTO partlyBlockedAgency() {
     return agencyServingTopics(TOPIC_ID_SERVED_BY_AGENCY, 4L)
