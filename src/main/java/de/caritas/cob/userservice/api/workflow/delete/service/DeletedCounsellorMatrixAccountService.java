@@ -5,6 +5,7 @@ import de.caritas.cob.userservice.api.port.out.MatrixUserClient;
 import de.caritas.cob.userservice.api.port.out.UserRepository;
 import de.caritas.cob.userservice.api.workflow.delete.action.MatrixAccountUse;
 import de.caritas.cob.userservice.api.workflow.delete.action.consultant.DeleteDatabaseConsultantAction;
+import de.caritas.cob.userservice.api.workflow.delete.action.consultant.DeleteMatrixConsultantAction;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionLifecycleState;
 import java.util.Set;
 import java.util.function.BooleanSupplier;
@@ -18,6 +19,9 @@ import org.springframework.transaction.support.TransactionTemplate;
  * Closes the Matrix account of a counsellor who was deleted at once (ORISO-Frontend#2974). A circle
  * in the archive can keep the account's row for weeks, but the person must not read on in any room
  * until then: Matrix takes a closed account out of all its rooms and ends its logins.
+ *
+ * <p>Before that, the rooms that stay get the same preparation as in the final deletion, so that
+ * each keeps somebody at the owner's level. Until that works, the account stays open.
  *
  * <p>Tried right after the deletion has committed, and again by the minute run until it worked. The
  * account is not erased yet, so that the archived circle keeps the name beside the messages; the
@@ -40,16 +44,19 @@ public class DeletedCounsellorMatrixAccountService {
   private final ConsultantRepository consultantRepository;
   private final UserRepository userRepository;
   private final MatrixUserClient matrixUserClient;
+  private final DeleteMatrixConsultantAction roomPreparation;
   private final TransactionTemplate ownTransaction;
 
   public DeletedCounsellorMatrixAccountService(
       ConsultantRepository consultantRepository,
       UserRepository userRepository,
       MatrixUserClient matrixUserClient,
+      DeleteMatrixConsultantAction roomPreparation,
       PlatformTransactionManager transactionManager) {
     this.consultantRepository = consultantRepository;
     this.userRepository = userRepository;
     this.matrixUserClient = matrixUserClient;
+    this.roomPreparation = roomPreparation;
     this.ownTransaction = new TransactionTemplate(transactionManager);
     this.ownTransaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
   }
@@ -105,10 +112,11 @@ public class DeletedCounsellorMatrixAccountService {
           consultantId);
       return;
     }
+    // Throws while a room cannot be prepared: the next run tries again.
+    roomPreparation.keepRoomsOwnedBeforeClosing(consultant);
     // The final deletion has started and may have removed the login, so the name could be
-    // registered
-    // again. An erased account is never reactivated for the next person; one that is only closed
-    // would be.
+    // registered again. An erased account is never reactivated for the next person; one that is
+    // only closed would be.
     var finalDeletionStarted =
         consultant.getDeletionLifecycleState() != DeletionLifecycleState.READ_ONLY_SAFEGUARD;
     var closed =

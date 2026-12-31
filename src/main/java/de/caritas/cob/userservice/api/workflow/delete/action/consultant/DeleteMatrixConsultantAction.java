@@ -70,10 +70,7 @@ public class DeleteMatrixConsultantAction extends DeleteMatrixUserAction
   public void execute(ConsultantDeletionWorkflowDTO actionTarget) {
     try {
       Consultant consultant = actionTarget.getConsultant();
-      var sessionRooms =
-          sessionRepository.findByConsultantId(consultant.getId(), Pageable.unpaged()).stream()
-              .map(Session::getMatrixRoomId)
-              .toList();
+      var sessionRooms = roomsOfSessionsHeldBy(consultant);
       // Read before anything is purged: when this fails, the next run tries again.
       var groupRooms = roomsOfGroupsThatOutlive(actionTarget, sessionRooms);
       sessionRooms.stream()
@@ -100,6 +97,33 @@ public class DeleteMatrixConsultantAction extends DeleteMatrixUserAction
           actionTarget.getConsultant().getMatrixUserId(),
           e);
     }
+  }
+
+  /**
+   * The same preparation for a counsellor who was deleted at once, whose account is closed ahead of
+   * the final deletion: closing takes it out of its rooms just as finally. Which of their own group
+   * chats go is not decided yet, so each one that is not being deleted counts as staying.
+   *
+   * @throws RuntimeException if a room could not be looked up or prepared; the account must then
+   *     stay open
+   */
+  public void keepRoomsOwnedBeforeClosing(Consultant leaving) {
+    var target = new ConsultantDeletionWorkflowDTO(leaving, new ArrayList<>());
+    var sessionRooms =
+        TenantContext.supplyAcrossTenants(
+            () -> {
+              chatRepository.findByChatOwnerId(leaving.getId()).stream()
+                  .filter(chat -> !chat.isDeletionPending())
+                  .forEach(chat -> target.getKeptChatIds().add(chat.getId()));
+              return roomsOfSessionsHeldBy(leaving);
+            });
+    keepRoomsOwned(roomsOfGroupsThatOutlive(target, sessionRooms), leaving.getMatrixUserId());
+  }
+
+  private List<String> roomsOfSessionsHeldBy(Consultant consultant) {
+    return sessionRepository.findByConsultantId(consultant.getId(), Pageable.unpaged()).stream()
+        .map(Session::getMatrixRoomId)
+        .toList();
   }
 
   /**

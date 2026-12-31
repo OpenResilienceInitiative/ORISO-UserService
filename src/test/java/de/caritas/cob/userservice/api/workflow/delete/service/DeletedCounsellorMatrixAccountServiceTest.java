@@ -13,6 +13,7 @@ import de.caritas.cob.userservice.api.model.Consultant;
 import de.caritas.cob.userservice.api.port.out.ConsultantRepository;
 import de.caritas.cob.userservice.api.port.out.MatrixUserClient;
 import de.caritas.cob.userservice.api.port.out.UserRepository;
+import de.caritas.cob.userservice.api.workflow.delete.action.consultant.DeleteMatrixConsultantAction;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionLifecycleState;
 import java.time.LocalDateTime;
 import java.util.List;
@@ -39,6 +40,7 @@ class DeletedCounsellorMatrixAccountServiceTest {
   @Mock private ConsultantRepository consultantRepository;
   @Mock private UserRepository userRepository;
   @Mock private MatrixUserClient matrixUserClient;
+  @Mock private DeleteMatrixConsultantAction roomPreparation;
   @Mock private PlatformTransactionManager transactionManager;
   @InjectMocks private DeletedCounsellorMatrixAccountService service;
 
