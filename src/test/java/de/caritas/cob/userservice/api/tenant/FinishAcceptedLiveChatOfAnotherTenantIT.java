@@ -73,7 +73,8 @@ class FinishAcceptedLiveChatOfAnotherTenantIT {
 
     finishFacade.finishConversation(liveChat.getId());
 
-    assertThat(statusOf(liveChat)).isEqualTo(SessionStatus.DONE.getValue());
+    // An ended guest Live Chat goes straight to the counsellor's archive (Frank, Dec 2026).
+    assertThat(statusOf(liveChat)).isEqualTo(SessionStatus.IN_ARCHIVE.getValue());
     // The guest's account and claim live in the guest's tenant too: they were reached.
     verify(keycloakService).deactivateUser(liveChat.getUser().getUserId());
     assertThat(Tenants.acting()).as("the caller's tenant is restored").isEqualTo(COUNSELLOR_TENANT);
