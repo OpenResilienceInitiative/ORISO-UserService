@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+  xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-3.2.xsd">
+  <!-- Stored invite mails lose subject and body after the retention period (UserService#1026);
+       status, template and failure data stay, so both text columns become optional. -->
+  <changeSet id="20261210-invite-mail-retention-1026" author="oriso">
+    <dropNotNullConstraint tableName="invite_email_delivery" columnName="subject_snapshot"
+      columnDataType="VARCHAR(255)"/>
+    <dropNotNullConstraint tableName="invite_email_delivery" columnName="body_snapshot"
+      columnDataType="LONGTEXT"/>
+    <rollback>
+      <!-- Emptied texts come back as empty strings; the mail itself cannot be restored. -->
+      <addNotNullConstraint tableName="invite_email_delivery" columnName="body_snapshot"
+        columnDataType="LONGTEXT" defaultNullValue=""/>
+      <addNotNullConstraint tableName="invite_email_delivery" columnName="subject_snapshot"
+        columnDataType="VARCHAR(255)" defaultNullValue=""/>
+    </rollback>
+  </changeSet>
+</databaseChangeLog>

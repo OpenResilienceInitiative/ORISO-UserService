@@ -24,6 +24,7 @@ import de.caritas.cob.userservice.api.workflow.delete.action.consultant.DeleteCo
 import de.caritas.cob.userservice.api.workflow.delete.action.consultant.DeleteConsultantCallIdentitiesAction;
 import de.caritas.cob.userservice.api.workflow.delete.action.consultant.DeleteConsultantDraftMessagesAction;
 import de.caritas.cob.userservice.api.workflow.delete.action.consultant.DeleteConsultantEventNotificationsAction;
+import de.caritas.cob.userservice.api.workflow.delete.action.consultant.DeleteConsultantInviteEmailDeliveriesAction;
 import de.caritas.cob.userservice.api.workflow.delete.action.consultant.DeleteConsultantMediaAiConsentsAction;
 import de.caritas.cob.userservice.api.workflow.delete.action.consultant.DeleteConsultantMessageEmailDeliveriesAction;
 import de.caritas.cob.userservice.api.workflow.delete.action.consultant.DeleteConsultantMessageStatsAction;
@@ -303,6 +304,7 @@ public class DeleteUserAccountService {
         .addActionToExecute(DeleteConsultantEventNotificationsAction.class)
         .addActionToExecute(DeleteConsultantMediaAiConsentsAction.class)
         .addActionToExecute(DeleteConsultantMessageEmailDeliveriesAction.class)
+        .addActionToExecute(DeleteConsultantInviteEmailDeliveriesAction.class)
         .addActionToExecute(DeleteConsultantMessageStatsAction.class)
         .addActionToExecute(DeleteConsultantCalendarAction.class)
         .addActionToExecute(DeleteDatabaseConsultantAction.class)
