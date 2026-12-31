@@ -12,6 +12,7 @@ import de.caritas.cob.userservice.api.adapters.matrix.dto.MatrixCreateUserReques
 import de.caritas.cob.userservice.api.adapters.matrix.dto.MatrixCreateUserResponseDTO;
 import de.caritas.cob.userservice.api.adapters.matrix.dto.MatrixInviteUserResponseDTO;
 import de.caritas.cob.userservice.api.adapters.matrix.dto.MatrixLoginRequestDTO;
+import de.caritas.cob.userservice.api.adapters.matrix.dto.MatrixPasswordResetRequestDTO;
 import de.caritas.cob.userservice.api.adapters.matrix.dto.MatrixPasswordUpdateRequestDTO;
 import de.caritas.cob.userservice.api.exception.httpresponses.ServiceUnavailableException;
 import de.caritas.cob.userservice.api.exception.matrix.MatrixAccountNotReactivatedException;
@@ -103,6 +104,8 @@ public class MatrixSynapseService implements MatrixUserClient, MatrixRoomMembers
   private static final String ENDPOINT_ROOM_MESSAGES = "/_matrix/client/r0/rooms/{roomId}/messages";
   private static final String ENDPOINT_SEND_TO_DEVICE =
       "/_matrix/client/v3/sendToDevice/{eventType}/{txnId}";
+  private static final String ENDPOINT_RESET_PASSWORD =
+      "/_synapse/admin/v1/reset_password/{userId}";
   private static final int ROOM_OWNER_POWER_LEVEL = 100;
 
   // The closed-vocabulary error code in a Synapse error body; never the body's free text.
@@ -920,6 +923,60 @@ public class MatrixSynapseService implements MatrixUserClient, MatrixRoomMembers
     }
     serverOperationTokenCache.remove(matrixUserId);
     impersonationTokenCache.remove(matrixUserId);
+  }
+
+  /**
+   * Locks a person out of an account that has to stay: replaces its password with a random one that
+   * nobody keeps and ends all its logins and devices. The account stays active and in its rooms, so
+   * the server can still act for it through the admin login-as-user. Deleting the devices alone
+   * would not do: a browser holds a stable password and {@code /login} is public. A later {@link
+   * #loginBrowserDevice} sets the browser password again, so the caller must make sure the person
+   * cannot reach that.
+   *
+   * <p>Never throws. The endpoint cannot create an account.
+   *
+   * @param matrixUserId full Matrix user ID
+   * @return true when the homeserver confirmed the reset
+   */
+  public boolean resetPasswordAndLogOut(String matrixUserId) {
+    // Cached tokens of this account may stop working with the reset.
+    evictUserAccessTokens(matrixUserId);
+    try {
+      String adminToken = getAdminToken();
+      if (adminToken == null) {
+        log.warn("Could not get admin token for a Matrix password reset");
+        return false;
+      }
+      var url =
+          MatrixUrlBuilder.buildUrl(
+              matrixConfig, ENDPOINT_RESET_PASSWORD, java.util.Map.of("userId", matrixUserId));
+      var headers = new HttpHeaders();
+      headers.setContentType(MediaType.APPLICATION_JSON);
+      headers.setBearerAuth(adminToken);
+      var body = new MatrixPasswordResetRequestDTO();
+      body.setNewPassword(java.util.UUID.randomUUID() + "-" + java.util.UUID.randomUUID());
+      body.setLogoutDevices(true);
+      var response =
+          restTemplate.exchange(
+              url,
+              org.springframework.http.HttpMethod.POST,
+              new HttpEntity<>(body, headers),
+              String.class);
+      return response.getStatusCode().is2xxSuccessful();
+    } catch (Exception ex) {
+      if (ex instanceof HttpStatusCodeException httpError
+          && httpError.getStatusCode().value() == 401) {
+        invalidateAdminAccessToken();
+      }
+      log.warn(
+          "Failed to reset the password of Matrix user {}: {}",
+          redactor.pseudonym(matrixUserId),
+          redactor.scrub(ex.getMessage()));
+      return false;
+    } finally {
+      // Again: a concurrent operation may have cached a token while the reset was running.
+      evictUserAccessTokens(matrixUserId);
+    }
   }
 
   /**

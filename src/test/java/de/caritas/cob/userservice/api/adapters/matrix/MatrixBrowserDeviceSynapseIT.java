@@ -1,6 +1,7 @@
 package de.caritas.cob.userservice.api.adapters.matrix;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.mock;
 
 import com.fasterxml.jackson.core.type.TypeReference;
@@ -142,6 +143,39 @@ class MatrixBrowserDeviceSynapseIT {
           .isEqualTo(Map.of(first, java.util.Set.of(viewer)));
     assertThat(get("/_matrix/client/v3/devices", viewerToken).get("devices"))
         .isEqualTo(java.util.List.of());
+  }
+
+  /** A deleted counsellor whose rooms are not prepared yet: locked out, account still usable. */
+  @Test
+  void passwordResetEndsEverySignInAndTheServerCanStillActForTheAccount() {
+    var userId = createSyntheticUser("locked-out");
+    var synapse = browserService();
+    var device = synapse.loginBrowserDevice(userId, "DEVICE_A");
+    var room =
+        (String) post("/_matrix/client/v3/createRoom", token(device), Map.of()).get("room_id");
+    var cachedServerToken = synapse.loginAsUserAccessToken(userId);
+
+    assertThat(synapse.resetPasswordAndLogOut(userId)).isTrue();
+
+    assertThatThrownBy(() -> get("/_matrix/client/v3/account/whoami", token(device)))
+        .isInstanceOf(HttpClientErrorException.Unauthorized.class);
+    assertThatThrownBy(
+            () ->
+                post(
+                    "/_matrix/client/r0/login",
+                    adminToken,
+                    Map.of(
+                        "type",
+                        "m.login.password",
+                        "user",
+                        userId,
+                        "password",
+                        device.get("interactive_auth_password"))))
+        .isInstanceOf(HttpClientErrorException.Forbidden.class);
+    var serverToken = synapse.loginAsUserAccessToken(userId);
+    assertThat(serverToken).isNotBlank().isNotEqualTo(cachedServerToken);
+    assertThat(get("/_matrix/client/v3/joined_rooms", serverToken).get("joined_rooms"))
+        .isEqualTo(List.of(room));
   }
 
   @Test

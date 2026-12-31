@@ -21,7 +21,8 @@ import org.springframework.transaction.support.TransactionTemplate;
  * until then: Matrix takes a closed account out of all its rooms and ends its logins.
  *
  * <p>Before that, the rooms that stay get the same preparation as in the final deletion, so that
- * each keeps somebody at the owner's level. Until that works, the account stays open.
+ * each keeps somebody at the owner's level. Until that works, the account stays open, with its
+ * password reset and its logins ended.
  *
  * <p>Tried right after the deletion has committed, and again by the minute run until it worked. The
  * account is not erased yet, so that the archived circle keeps the name beside the messages; the
