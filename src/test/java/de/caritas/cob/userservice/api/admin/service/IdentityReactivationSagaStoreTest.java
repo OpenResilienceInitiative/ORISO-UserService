@@ -42,6 +42,9 @@ class IdentityReactivationSagaStoreTest {
   @BeforeEach
   void encodeUsername() {
     lenient()
+        .when(usernameTranscoder.encodeUsername("Marge.Simpson@dreambau.de"))
+        .thenReturn("Marge.Simpson_at_dreambau.de");
+    lenient()
         .when(usernameTranscoder.encodeUsername("marge.simpson@dreambau.de"))
         .thenReturn("marge.simpson_at_dreambau.de");
     lenient()
@@ -152,6 +155,33 @@ class IdentityReactivationSagaStoreTest {
     assertThat(user.getDeletionLifecycleState())
         .isEqualTo(DeletionLifecycleState.REACTIVATION_IN_PROGRESS);
     verify(userRepository, never()).save(any());
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(booleans = {true, false})
+  void findsTheExactEncodedMixedCaseName(boolean selfRestore) {
+    var codec = new UsernameTranscoder();
+    var store =
+        new IdentityReactivationSagaStore(
+            userRepository,
+            codec,
+            identityReactivator,
+            deletionLifecycleService,
+            deletionNoticeService);
+    var user = selfDeletedUser();
+    user.setUsername(codec.encodeUsername("Marge.Simpson"));
+    when(userRepository.findAllByUsernameInOrderByCreateDateAsc(any()))
+        .thenAnswer(
+            call ->
+                call.<java.util.Collection<String>>getArgument(0).contains(user.getUsername())
+                    ? List.of(user)
+                    : List.of());
+    if (selfRestore) {
+      when(userRepository.findByUserIdForUpdate("user-1")).thenReturn(Optional.of(user));
+      assertThat(store.beginSelfRestore(" Marge.Simpson ", NOW, candidate -> true)).isPresent();
+    } else {
+      assertThat(store.begin(" Marge.Simpson ", user.getEmail(), 40L).userId()).isEqualTo("user-1");
+    }
   }
 
   @Test

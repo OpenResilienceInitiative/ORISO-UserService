@@ -61,6 +61,17 @@ class AccountRestoreServiceTest {
   }
 
   @Test
+  void counterCleanupCannotUndoASuccessfulRestore() {
+    claimed();
+    when(identityAuthentication.verifyPasswordAndSecondFactor(USERNAME, PASSWORD, null))
+        .thenReturn(SecondFactorCheck.VERIFIED);
+    doThrow(new IllegalStateException()).when(attemptLimiter).reset(USERNAME);
+    assertThat(service.restore(USERNAME, PASSWORD, null)).isEqualTo(AccountRestoreOutcome.RESTORED);
+    verify(sagaStore).commitSelfRestore(OPERATION);
+    verifyNoInteractions(repairWriter);
+  }
+
+  @Test
   void switchesTheLoginOffAgainWhenThePasswordIsWrong() {
     claimed();
     when(identityAuthentication.verifyPasswordAndSecondFactor(USERNAME, "wrong", null))

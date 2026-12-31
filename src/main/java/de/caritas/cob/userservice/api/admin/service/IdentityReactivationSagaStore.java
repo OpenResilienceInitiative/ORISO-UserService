@@ -42,10 +42,7 @@ public class IdentityReactivationSagaStore {
     String username = normalize(requestedUsername);
     String email = normalize(requestedEmail);
     List<User> candidates =
-        userRepository.findAllByUsernameInOrderByCreateDateAsc(
-            List.of(
-                usernameTranscoder.encodeUsername(username),
-                usernameTranscoder.decodeUsername(username)));
+        userRepository.findAllByUsernameInOrderByCreateDateAsc(lookupKeys(requestedUsername));
     if (candidates.isEmpty()) {
       throw new NotFoundException("No soft-deleted asker matches the supplied identity");
     }
@@ -120,10 +117,7 @@ public class IdentityReactivationSagaStore {
     String username = normalize(requestedUsername);
     List<User> matches =
         userRepository
-            .findAllByUsernameInOrderByCreateDateAsc(
-                List.of(
-                    usernameTranscoder.encodeUsername(username),
-                    usernameTranscoder.decodeUsername(username)))
+            .findAllByUsernameInOrderByCreateDateAsc(lookupKeys(requestedUsername))
             .stream()
             .filter(
                 user ->
@@ -240,6 +234,16 @@ public class IdentityReactivationSagaStore {
   static void clearOperation(User user) {
     user.setReactivationOperationId(null);
     user.setReactivationOperationStartedAt(null);
+  }
+
+  // Base32 preserves the registered casing even though login compares normalized names.
+  private List<String> lookupKeys(String requestedUsername) {
+    String exact = requestedUsername == null ? "" : requestedUsername.trim();
+    String normalized = normalize(exact);
+    return List.of(
+        usernameTranscoder.encodeUsername(normalized),
+        usernameTranscoder.encodeUsername(exact),
+        usernameTranscoder.decodeUsername(normalized));
   }
 
   private static String normalize(String value) {

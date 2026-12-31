@@ -8,6 +8,7 @@ import de.caritas.cob.userservice.api.port.out.IdentityAuthentication;
 import de.caritas.cob.userservice.api.port.out.IdentityAuthentication.SecondFactorCheck;
 import de.caritas.cob.userservice.api.port.out.IdentityDeactivator;
 import de.caritas.cob.userservice.api.service.livechat.LiveChatAccountClaimRepository;
+import de.caritas.cob.userservice.api.tenant.TenantContext;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import lombok.NonNull;
@@ -43,6 +44,11 @@ public class AccountRestoreService {
   private final @NonNull LiveChatAccountClaimRepository liveChatClaims;
 
   public AccountRestoreOutcome restore(String username, String password, String otp) {
+    // Public requests have no tenant. Scope the lookup and its saga to the same context.
+    return TenantContext.supplyAcrossTenants(() -> restoreAcrossTenants(username, password, otp));
+  }
+
+  private AccountRestoreOutcome restoreAcrossTenants(String username, String password, String otp) {
     if (!attemptLimiter.tryAcquire(username)) {
       return AccountRestoreOutcome.TOO_MANY_ATTEMPTS;
     }
@@ -69,7 +75,11 @@ public class AccountRestoreService {
       switchLoginOffAgain(operation, new IllegalStateException("Account restore was refused"));
       return outcome;
     }
-    attemptLimiter.reset(username);
+    try {
+      attemptLimiter.reset(username);
+    } catch (RuntimeException failure) {
+      log.warn("Account restored but the attempt counter could not be cleared; it will expire");
+    }
     log.info("Advice seeker {} took back the deletion of their account", operation.userId());
     return outcome;
   }

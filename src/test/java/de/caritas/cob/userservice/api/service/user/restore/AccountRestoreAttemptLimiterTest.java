@@ -2,14 +2,13 @@ package de.caritas.cob.userservice.api.service.user.restore;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.time.Duration;
+import java.util.List;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -17,7 +16,6 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.data.redis.core.StringRedisTemplate;
-import org.springframework.data.redis.core.ValueOperations;
 
 @ExtendWith(MockitoExtension.class)
 class AccountRestoreAttemptLimiterTest {
@@ -25,7 +23,6 @@ class AccountRestoreAttemptLimiterTest {
   private static final Duration WINDOW = Duration.ofMinutes(15);
 
   @Mock private StringRedisTemplate redisTemplate;
-  @Mock private ValueOperations<String, String> values;
   private AccountRestoreAttemptLimiter limiter;
 
   @BeforeEach
@@ -34,52 +31,46 @@ class AccountRestoreAttemptLimiterTest {
   }
 
   @Test
-  void theFirstTryStartsTheWindow() {
-    when(redisTemplate.opsForValue()).thenReturn(values);
-    when(values.increment(anyString())).thenReturn(1L);
+  void allowsTheLastTryAndRefusesTheNext() {
+    when(redisTemplate.execute(
+            eq(AccountRestoreAttemptLimiter.COUNT_ATTEMPT), anyList(), eq("900000")))
+        .thenReturn(1L, 5L, 6L);
 
     assertThat(limiter.tryAcquire("anna")).isTrue();
-
-    verify(redisTemplate).expire(anyString(), eq(WINDOW));
-  }
-
-  @Test
-  void allowsTheLastTryAndRefusesTheNext() {
-    when(redisTemplate.opsForValue()).thenReturn(values);
-    when(values.increment(anyString())).thenReturn(5L, 6L);
-
     assertThat(limiter.tryAcquire("anna")).isTrue();
     assertThat(limiter.tryAcquire("anna")).isFalse();
-
-    verify(redisTemplate, never()).expire(anyString(), any(Duration.class));
   }
 
   @Test
   void countsSpellingsOfOneUserNameTogetherAndKeepsTheNameOutOfTheKey() {
-    when(redisTemplate.opsForValue()).thenReturn(values);
-    when(values.increment(anyString())).thenReturn(2L);
+    when(redisTemplate.execute(
+            eq(AccountRestoreAttemptLimiter.COUNT_ATTEMPT), anyList(), eq("900000")))
+        .thenReturn(2L);
 
     limiter.tryAcquire("Anna ");
     limiter.tryAcquire("anna");
 
-    ArgumentCaptor<String> keys = ArgumentCaptor.forClass(String.class);
-    verify(values, org.mockito.Mockito.times(2)).increment(keys.capture());
+    limiter.tryAcquire("other");
+    ArgumentCaptor<List<String>> keys = ArgumentCaptor.captor();
+    verify(redisTemplate, org.mockito.Mockito.times(3))
+        .execute(eq(AccountRestoreAttemptLimiter.COUNT_ATTEMPT), keys.capture(), eq("900000"));
     assertThat(keys.getAllValues().get(0)).isEqualTo(keys.getAllValues().get(1));
-    assertThat(keys.getValue()).doesNotContain("anna");
+    var key = keys.getAllValues().getFirst().getFirst();
+    assertThat(key).doesNotContain("anna").isNotEqualTo(keys.getValue().getFirst());
+    limiter.reset("anna");
+    verify(redisTemplate).delete(key);
   }
 
   @Test
   void failsClosedWhenTheCountIsUnavailable() {
-    when(redisTemplate.opsForValue()).thenReturn(values);
-    when(values.increment(anyString())).thenReturn(null);
-
     assertThrows(IllegalStateException.class, () -> limiter.tryAcquire("anna"));
   }
 
   @Test
-  void resetRemovesTheCount() {
-    limiter.reset("anna");
-
-    verify(redisTemplate).delete(anyString());
+  void failsClosedWhenRedisFails() {
+    when(redisTemplate.execute(
+            eq(AccountRestoreAttemptLimiter.COUNT_ATTEMPT), anyList(), eq("900000")))
+        .thenThrow(new IllegalStateException("Redis unavailable"));
+    assertThrows(IllegalStateException.class, () -> limiter.tryAcquire("anna"));
   }
 }
