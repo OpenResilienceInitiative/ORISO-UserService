@@ -2409,7 +2409,7 @@ public class MatrixSynapseService implements MatrixUserClient, MatrixRoomMembers
     } catch (RuntimeException unreadableState) {
       log.warn(
           "The power levels of room {} could not be read ({})",
-          roomId,
+          redactor.roomPseudonym(roomId),
           unreadableState.getClass().getSimpleName());
       return false;
     }
@@ -2495,7 +2495,7 @@ public class MatrixSynapseService implements MatrixUserClient, MatrixRoomMembers
         // Power levels Synapse would not accept: the room cannot be judged, so report failure.
         log.warn(
             "The power levels of room {} could not be read ({})",
-            roomId,
+            redactor.roomPseudonym(roomId),
             unreadableState.getClass().getSimpleName());
         return false;
       }

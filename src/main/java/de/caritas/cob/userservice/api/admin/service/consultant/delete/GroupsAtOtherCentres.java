@@ -322,7 +322,8 @@ public class GroupsAtOtherCentres {
             .findByIdForUpdate(chatId)
             .filter(found -> isOwnedBy(found, leaving) && !found.isDeletionPending())
             .orElseThrow(() -> new IllegalStateException("The group chat changed meanwhile"));
-    if (!consultantAccess.mayAccess(chat, newOwner)) {
+    // Asked again on the locked rows: the candidate may have been paused or removed since.
+    if (!StaffCircleService.isActive(newOwner) || !consultantAccess.mayAccess(chat, newOwner)) {
       throw new IllegalStateException("The counsellor may no longer take part in the group chat");
     }
     var room = chat.getMatrixRoomId();

@@ -2,6 +2,8 @@ package de.caritas.cob.userservice.api.adapters.matrix;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import ch.qos.logback.classic.Level;
+import de.caritas.cob.userservice.testutils.LogbackCaptor;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -181,5 +183,24 @@ class MatrixSynapseServiceAdminPowerTest {
     org.mockito.Mockito.doReturn(java.util.Optional.empty()).when(spied).readRoomState(room);
 
     assertThat(spied.keepRoomOwnedWithout(room, COUNSELLOR)).isFalse();
+  }
+
+  @Test
+  void aRoomWhosePowerLevelsAreMalformedHoldsTheAccountBackAndIsNotNamedInTheLog() {
+    String room = homeserver.createRoom(COUNSELLOR);
+    var spied = org.mockito.Mockito.spy(gateway);
+    org.mockito.Mockito.doReturn(java.util.Optional.of(java.util.Collections.singletonList(null)))
+        .when(spied)
+        .readRoomState(room);
+
+    try (var log = LogbackCaptor.forClass(MatrixSynapseService.class)) {
+      assertThat(spied.keepRoomOwnedWithout(room, COUNSELLOR)).isFalse();
+
+      assertThat(log.messages(Level.WARN))
+          .singleElement()
+          .asString()
+          .contains("mx-room#")
+          .doesNotContain(room);
+    }
   }
 }

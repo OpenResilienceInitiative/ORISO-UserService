@@ -27,7 +27,6 @@ import de.caritas.cob.userservice.api.workflow.delete.model.ConsultantDeletionWo
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionWorkflowError;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Optional;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -123,7 +122,7 @@ public class DeleteMatrixConsultantActionTest {
   public void execute_Should_alsoSecureThePreparedNextRoomOfAKeptGroupChat() {
     var chat = groupChat(CONSULTANT_ID, MATRIX_ROOM_ID);
     when(chatRepository.findAllById(java.util.Set.of(7L))).thenReturn(List.of(chat));
-    when(roomHistory.preparedNextRoom(chat)).thenReturn(Optional.of("!next:matrix.example"));
+    when(roomHistory.recordedNextRooms(chat)).thenReturn(List.of("!next:matrix.example"));
     when(matrixSynapseService.keepRoomOwnedWithout(anyString(), eq(MATRIX_USER_ID)))
         .thenReturn(true);
     when(matrixSynapseService.deactivateUser(MATRIX_USER_ID)).thenReturn(true);
@@ -136,21 +135,23 @@ public class DeleteMatrixConsultantActionTest {
     verify(matrixSynapseService).keepRoomOwnedWithout("!next:matrix.example", MATRIX_USER_ID);
   }
 
+  /** Deactivated now, the account would leave the next date's room without an owner for good. */
   @Test
-  public void execute_Should_finish_When_thePreparedNextRoomCannotBeRead() {
+  public void execute_Should_keepTheAccountAndEveryRoom_When_thePreparedNextRoomCannotBeRead() {
+    Session session = new Session();
+    session.setMatrixRoomId("!enquiry:matrix.example");
+    when(sessionRepository.findByConsultantId(eq(CONSULTANT_ID), any(Pageable.class)))
+        .thenReturn(new PageImpl<>(List.of(session)));
     var chat = groupChat(CONSULTANT_ID, MATRIX_ROOM_ID);
     when(chatRepository.findAllById(java.util.Set.of(7L))).thenReturn(List.of(chat));
-    when(roomHistory.preparedNextRoom(chat)).thenThrow(new IllegalStateException("unavailable"));
-    givenKeptRoomWithPowerHandedOver(true);
-    when(matrixSynapseService.deactivateUser(MATRIX_USER_ID)).thenReturn(true);
+    when(roomHistory.recordedNextRooms(chat)).thenThrow(new IllegalStateException("database"));
     var workflowDTO = keptRoomWorkflow();
     workflowDTO.getKeptChatIds().add(7L);
 
     deleteMatrixConsultantAction.execute(workflowDTO);
 
-    verify(matrixSynapseService).keepRoomOwnedWithout(MATRIX_ROOM_ID, MATRIX_USER_ID);
-    verify(matrixSynapseService).deactivateUser(MATRIX_USER_ID);
-    assertThat(workflowDTO.getDeletionWorkflowErrors(), hasSize(0));
+    verifyNoInteractions(matrixSynapseService);
+    assertThat(workflowDTO.getDeletionWorkflowErrors(), hasSize(1));
   }
 
   /**

@@ -92,6 +92,31 @@ class SessionOwnershipServiceTest {
     verify(sessionRepository, never()).save(current);
   }
 
+  /** ORISO-Frontend#3066: the purge that follows the mark would take the accepted chat along. */
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.EnumSource(
+      value = Session.SessionStatus.class,
+      names = {"INITIAL", "NEW"})
+  void anEnquiryMarkedForDeletionCannotBeAccepted(Session.SessionStatus waiting) {
+    var current = session(39L, null, 0L);
+    var expected = session(39L, null, 0L);
+    for (var enquiry : List.of(current, expected)) {
+      enquiry.setStatus(waiting);
+      enquiry.setDeleteDate(UPDATED_AT);
+    }
+    when(sessionRepository.findByIdForUpdate(39L)).thenReturn(Optional.of(current));
+
+    assertThatThrownBy(
+            () ->
+                ownershipService.updateOwnerAndStatus(
+                    expected, mock(Consultant.class), IN_PROGRESS))
+        .isInstanceOf(ConflictException.class);
+
+    assertThat(current.getStatus()).isEqualTo(waiting);
+    assertThat(current.getConsultant()).isNull();
+    verify(sessionRepository, never()).save(current);
+  }
+
   @Test
   void matchingOldCompensationCannotReopenRejectedSession() {
     var current = session(35L, null, 0L);
