@@ -170,18 +170,6 @@ public class AuthenticatedUserTest {
   }
 
   @Test
-  public void isAnonymous_Should_ReturnTrue_When_RolesContainAnonymous() {
-    AuthenticatedUser authenticatedUser = givenAuthenticatedUserWithRoles("anonymous");
-    assertThat(authenticatedUser.isAnonymous()).isTrue();
-  }
-
-  @Test
-  public void isAnonymous_Should_ReturnFalse_When_RolesDoNotContainAnonymous() {
-    AuthenticatedUser authenticatedUser = givenAuthenticatedUserWithRoles("user");
-    assertThat(authenticatedUser.isAnonymous()).isFalse();
-  }
-
-  @Test
   public void isPlatformAdmin_Should_ReturnTrue_When_TenantIdIsZeroAndAgencyAndTenantSuperAdmin() {
     AuthenticatedUser authenticatedUser =
         givenAuthenticatedUserWithRoles("agency-admin", "tenant-admin");

@@ -117,8 +117,8 @@ class CaseHandoverConsentPreferenceHttpTest {
 
   @ParameterizedTest
   @ValueSource(strings = {"", "/service"})
-  void staffAnonymousAndUnauthenticatedCallersCannotReadOrSave(String prefix) throws Exception {
-    for (var role : java.util.List.of(CONSULTANT_DEFAULT, USER_ADMIN, ANONYMOUS_DEFAULT)) {
+  void staffAndUnauthenticatedCallersCannotReadOrSave(String prefix) throws Exception {
+    for (var role : java.util.List.of(CONSULTANT_DEFAULT, USER_ADMIN)) {
       var staff = user("other").authorities(new SimpleGrantedAuthority(role));
       mvc.perform(get(route(prefix)).with(staff)).andExpect(status().isForbidden());
       mvc.perform(
@@ -146,7 +146,7 @@ class CaseHandoverConsentPreferenceHttpTest {
         .thenReturn(
             new CaseHandoverService.EffectiveConsentRule(
                 123L, CaseHandoverService.ConsentRule.INFORM, true));
-    for (var role : java.util.List.of(CONSULTANT_DEFAULT, USER_ADMIN, ANONYMOUS_DEFAULT)) {
+    for (var role : java.util.List.of(CONSULTANT_DEFAULT, USER_ADMIN)) {
       mvc.perform(get(url).with(user("other").authorities(new SimpleGrantedAuthority(role))))
           .andExpect(status().isForbidden());
     }

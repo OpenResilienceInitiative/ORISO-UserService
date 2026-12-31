@@ -90,8 +90,7 @@ public class SessionDataServiceTest {
     when(repository.findById(SESSION_ID)).thenReturn(Optional.of(session));
     when(authenticatedUser.getRoles())
         .thenReturn(
-            java.util.Set.of(
-                de.caritas.cob.userservice.api.config.auth.UserRole.ANONYMOUS.getValue()));
+            java.util.Set.of(de.caritas.cob.userservice.api.config.auth.UserRole.USER.getValue()));
     sessionDataService.saveSessionData(
         SESSION_ID, new SessionDataDTO().displayName("katze_mika_1234"));
     verify(sessionDataRepository).saveAll(any());

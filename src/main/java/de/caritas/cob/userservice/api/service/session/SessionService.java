@@ -557,7 +557,7 @@ public class SessionService {
   @Transactional(readOnly = true)
   public List<UserSessionResponseDTO> getSessionsByUserAndRoomIds(
       String userId, Set<String> matrixRoomIds, Set<String> roles) {
-    checkForAskerRoles(roles);
+    checkForUserOrConsultantRole(roles);
     var sessions = detailsByRoom(matrixRoomIds);
     checkAskerReadPermissionForSessions(sessions, userId, roles);
     List<AgencyDTO> agencies = fetchAgencies(sessions);
@@ -576,7 +576,7 @@ public class SessionService {
   @Transactional(readOnly = true)
   public List<UserSessionResponseDTO> getSessionsByUserAndSessionIds(
       String userId, Set<Long> sessionIds, Set<String> roles) {
-    checkForAskerRoles(roles);
+    checkForUserOrConsultantRole(roles);
     var sessions = detailsByIds(sessionIds);
     checkAskerReadPermissionForSessions(sessions, userId, roles);
     List<AgencyDTO> agencies = fetchAgencies(sessions);
@@ -777,20 +777,8 @@ public class SessionService {
     }
   }
 
-  private void checkForAskerRoles(Set<String> roles) {
-    if (!roles.contains(UserRole.USER.getValue())
-        && !roles.contains(UserRole.ANONYMOUS.getValue())
-        && !roles.contains(UserRole.CONSULTANT.getValue())) {
-      throw new ForbiddenException(
-          "No user or consultant role to retrieve sessions", LogService::logForbidden);
-    }
-  }
-
   private void checkAskerPermissionForSession(Session session, String userId, Set<String> roles) {
-    if ((roles.contains(UserRole.USER.getValue())
-            || session.getRegistrationType() == RegistrationType.ANONYMOUS
-                && roles.contains(UserRole.ANONYMOUS.getValue()))
-        && isOwnedBy(session, userId)) {
+    if (roles.contains(UserRole.USER.getValue()) && isOwnedBy(session, userId)) {
       return;
     }
     throw new AskerSessionNotVisibleException();

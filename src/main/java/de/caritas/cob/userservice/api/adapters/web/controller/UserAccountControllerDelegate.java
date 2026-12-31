@@ -112,7 +112,7 @@ class UserAccountControllerDelegate {
       refuseDeletedTemporaryAccount(user);
       partialUserData = askerDataProvider.retrieveData(user);
       partialUserData.setIsAskerEmailCollectionAllowed(
-          !authenticatedUser.isAnonymous() && emailCollectionPolicy.capabilityForAccount(user));
+          emailCollectionPolicy.capabilityForAccount(user));
     }
     var otpInfoDTO = retrieveOtpCredentialIfAllowed();
 

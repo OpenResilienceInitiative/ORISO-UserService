@@ -66,8 +66,8 @@ public class ConsultantPictureAccess {
   public void checkPublishedReaderTarget(Consultant target) {
     if (caller.getGrantedAuthorities() == null
         || Collections.disjoint(
-            Set.of(USER_DEFAULT, ANONYMOUS_DEFAULT, CONSULTANT_DEFAULT),
-            caller.getGrantedAuthorities())) throw new NotFoundException("Picture not found");
+            Set.of(USER_DEFAULT, CONSULTANT_DEFAULT), caller.getGrantedAuthorities()))
+      throw new NotFoundException("Picture not found");
     if (target.getDeleteDate() != null) throw new NotFoundException("Picture not found");
     if (caller.isPlatformAdmin()) return;
     if (multitenancy && (caller.getTenantId() == null || caller.getTenantId() <= 0))

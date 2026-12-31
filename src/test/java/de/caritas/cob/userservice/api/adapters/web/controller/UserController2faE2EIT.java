@@ -1169,14 +1169,6 @@ class UserController2faE2EIT {
         .andExpect(status().isForbidden());
   }
 
-  @Test
-  @WithMockUser(authorities = AuthorityValue.ANONYMOUS_DEFAULT)
-  void finishTwoFactorAuthByEmailSetupWithBodyShouldRejectRoleWithout2faAccess() throws Exception {
-    givenACorrectlyFormattedTan();
-
-    validateTwoFactorAuthEmailCode(new TanDTO(tan)).andExpect(status().isForbidden());
-  }
-
   private org.springframework.test.web.servlet.ResultActions deleteTwoFactorAuth(
       DeleteTwoFactorAuthDTO body) throws Exception {
     return mockMvc.perform(

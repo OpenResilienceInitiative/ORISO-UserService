@@ -1,7 +1,6 @@
 package de.caritas.cob.userservice.api.facade.userdata;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import de.caritas.cob.userservice.api.adapters.web.dto.UserDataResponseDTO;
 import de.caritas.cob.userservice.api.helper.AuthenticatedUser;
@@ -26,19 +25,8 @@ class KeycloakUserDataProviderTest {
   @InjectMocks KeycloakUserDataProvider keycloakUserDataProvider;
 
   @Test
-  void retrieveData_Should_ThrowExceptionIfCalledInAnonymousUserContext() {
-    // given
-    Mockito.when(authenticatedUser.isAnonymous()).thenReturn(true);
-    // when, then
-    assertThrows(
-        IllegalArgumentException.class,
-        () -> keycloakUserDataProvider.retrieveAuthenticatedUserData());
-  }
-
-  @Test
   void retrieveData_Should_CallKeycloakAndFindExactlyOneUser() {
     // given
-    Mockito.when(authenticatedUser.isAnonymous()).thenReturn(false);
     Mockito.when(authenticatedUser.getUserId()).thenReturn("userId");
     IdentityProfile profile = givenIdentityProfile();
     Mockito.when(identityProfileLookup.findById("userId")).thenReturn(Optional.of(profile));
@@ -54,7 +42,6 @@ class KeycloakUserDataProviderTest {
   @Test
   void retrieveData_Should_ReturnTokenBasedUserData_When_KeycloakUserLookupThrows() {
     // given
-    Mockito.when(authenticatedUser.isAnonymous()).thenReturn(false);
     Mockito.when(authenticatedUser.getUserId()).thenReturn("userId");
     Mockito.when(authenticatedUser.getUsername()).thenReturn("username");
     Mockito.when(authenticatedUser.getRoles()).thenReturn(Set.of("tenant-admin"));
@@ -77,7 +64,6 @@ class KeycloakUserDataProviderTest {
   @Test
   void retrieveData_Should_ReturnTokenBasedUserData_When_IdentityProfileIsAbsent() {
     // given
-    Mockito.when(authenticatedUser.isAnonymous()).thenReturn(false);
     Mockito.when(authenticatedUser.getUserId()).thenReturn("userId");
     Mockito.when(authenticatedUser.getUsername()).thenReturn("username");
     Mockito.when(identityProfileLookup.findById("userId")).thenReturn(Optional.empty());

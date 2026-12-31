@@ -1,6 +1,5 @@
 package de.caritas.cob.userservice.api.service;
 
-import de.caritas.cob.userservice.api.config.auth.UserRole;
 import de.caritas.cob.userservice.api.exception.httpresponses.ForbiddenException;
 import de.caritas.cob.userservice.api.exception.httpresponses.ServiceUnavailableException;
 import de.caritas.cob.userservice.api.helper.AuthenticatedUser;
@@ -21,12 +20,10 @@ public class AskerEmailCollectionGuard {
   private final IdentitySecondFactor secondFactor;
 
   public void beforeStart(String address) {
-    requireRegisteredAccount();
     currentAsker().ifPresent(user -> requireChangeAllowed(user, address));
   }
 
   public void beforeFinish() {
-    requireRegisteredAccount();
     currentAsker()
         .ifPresent(
             user -> {
@@ -50,12 +47,6 @@ public class AskerEmailCollectionGuard {
             });
   }
 
-  private void requireRegisteredAccount() {
-    if (authenticatedUser.isAnonymous()) {
-      throw new ForbiddenException("Anonymous live-chat accounts cannot verify an email address");
-    }
-  }
-
   private void requireChangeAllowed(User user, String target) {
     if (!sameAddress(user.getEmail(), target)) {
       collectionPolicy.requireForAccount(user);
@@ -76,9 +67,7 @@ public class AskerEmailCollectionGuard {
   }
 
   private boolean isAskerActor() {
-    return authenticatedUser.isAdviceSeeker()
-        || authenticatedUser.getRoles() != null
-            && authenticatedUser.getRoles().contains(UserRole.ANONYMOUS.getValue());
+    return authenticatedUser.isAdviceSeeker();
   }
 
   private boolean sameAddress(String existing, String target) {

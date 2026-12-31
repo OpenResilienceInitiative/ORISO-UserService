@@ -51,14 +51,14 @@ Three properties hold:
   to internal, so a new photo is never published on the strength of a decision made about the old
   one. The administrative form re-applies the switch after a successful upload.
 - **Refusals after authorization are indistinguishable.** The security chain still answers `401`
-  when the caller is unauthenticated and `403` when they lack `USER_DEFAULT`, `ANONYMOUS_DEFAULT`
-  or `CONSULTANT_DEFAULT`. Once the route has authorized the caller, every remaining refusal is a
+  when the caller is unauthenticated and `403` when they lack `USER_DEFAULT` or
+  `CONSULTANT_DEFAULT`. Once the route has authorized the caller, every remaining refusal is a
   404 — wrong tenant, deleted consultant, no picture, or an internal-only picture all look the same
   to an advice seeker, so the route never reveals that a private picture exists.
 
-The published route is not public: it requires `USER_DEFAULT`, `ANONYMOUS_DEFAULT` or
+The published route is not public: it requires `USER_DEFAULT` or
 `CONSULTANT_DEFAULT` and the caller's tenant must match the target's. Anonymous live-chat guests
-are covered by `ANONYMOUS_DEFAULT`. The counsellor avatar (#1046/#1047) is a separate,
+hold `USER_DEFAULT` like every advice seeker. The counsellor avatar (#1046/#1047) is a separate,
 genuinely public field and is unaffected by this switch — an advice seeker who cannot see the
 picture still sees the avatar.
 

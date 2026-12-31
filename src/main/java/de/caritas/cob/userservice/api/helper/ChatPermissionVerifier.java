@@ -59,7 +59,6 @@ public class ChatPermissionVerifier {
     }
 
     if (!authenticatedUser.isAdviceSeeker()
-        || authenticatedUser.isAnonymous()
         || ChatConverter.conversationTypeOf(chat) != ConversationType.SELF_HELP
         || membersOnlyChatAccess.concerns(chat)
         || !hasChatUserAssignment(chat, retrieveAdviceSeeker())) {

@@ -104,9 +104,4 @@ public class AuthenticatedUser {
   public boolean isPlatformAdmin() {
     return Long.valueOf(0L).equals(tenantId) && isAgencySuperAdmin() && isTenantSuperAdmin();
   }
-
-  @JsonIgnore
-  public boolean isAnonymous() {
-    return nonNull(roles) && roles.contains(UserRole.ANONYMOUS.getValue());
-  }
 }
