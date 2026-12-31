@@ -3,6 +3,8 @@ package de.caritas.cob.userservice.api.admin.service.agency;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
@@ -133,6 +135,14 @@ class AgencyGroupChatDeleterTest {
             call ->
                 Optional.of(technical)
                     .filter(session -> TenantContext.isTechnicalOrSuperAdminContext()));
+    // The deletion reads the row again: without this it would silently find nothing.
+    doAnswer(
+            call -> {
+              assertThat(TenantContext.isTechnicalOrSuperAdminContext()).isTrue();
+              return null;
+            })
+        .when(sessionDeleteService)
+        .deleteTechnicalSession(technical);
     when(matrixCleanup.purgeUnjournaledRoom(CURRENT_ROOM)).thenReturn(true);
 
     assertThat(deleter.deleteChatsOf(AGENCY).count()).isEqualTo(1);
@@ -141,6 +151,35 @@ class AgencyGroupChatDeleterTest {
     order.verify(chatService).deleteChatRecords(circle);
     order.verify(sessionDeleteService).deleteTechnicalSession(technical);
     order.verify(matrixCleanup).purgeUnjournaledRoom(CURRENT_ROOM);
+    assertThat(TenantContext.getCurrentTenant()).isEqualTo(1L);
+  }
+
+  @Test
+  void deleteChatsOf_Should_keepAndReportTheChat_When_itsTechnicalSessionStays_andRetryNextCall() {
+    var circle = chat(1L, false, false);
+    given(circle);
+    var technical = sessionOf("group-chat-system-9");
+    when(sessionRepository.findByMatrixRoomId(CURRENT_ROOM)).thenReturn(Optional.of(technical));
+    doThrow(new IllegalStateException("Session not deleted"))
+        .doNothing()
+        .when(sessionDeleteService)
+        .deleteTechnicalSession(technical);
+
+    var first = deleter.deleteChatsOf(AGENCY);
+
+    assertThat(first.count()).isZero();
+    assertThat(first.failedChatIds()).containsExactly(1L);
+    // The records come back with the rollback, and the room must still be there for them.
+    verify(transactionManager).rollback(any());
+    verify(transactionManager, never()).commit(any());
+    verify(matrixCleanup, never()).purgeUnjournaledRoom(any());
+
+    when(matrixCleanup.purgeUnjournaledRoom(CURRENT_ROOM)).thenReturn(true);
+    var second = deleter.deleteChatsOf(AGENCY);
+
+    assertThat(second.count()).isEqualTo(1);
+    assertThat(second.failedChatIds()).isEmpty();
+    verify(transactionManager).commit(any());
   }
 
   @Test

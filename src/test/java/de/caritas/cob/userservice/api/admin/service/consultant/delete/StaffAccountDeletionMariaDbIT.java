@@ -411,12 +411,18 @@ class StaffAccountDeletionMariaDbIT {
   /**
    * ORISO-Frontend#3066: a circle at a centre of another Träger goes to a counsellor there, its
    * technical session moves along, and the leaving counsellor's row can then be deleted. So it is
-   * with a circle at a centre of the owner's own Träger that is purged after the marking.
+   * with a circle at a centre of the owner's own Träger that is purged after the marking, also when
+   * the colleague joins only after the marking has deleted the technical session.
    */
   @ParameterizedTest
-  @CsvSource({"TAKEOVER_PROPOSED, 8, 8", "ALWAYS_DELETE, 8, 8", "ALWAYS_DELETE, 7, -1"})
+  @CsvSource({
+    "TAKEOVER_PROPOSED, 8, 8, false",
+    "ALWAYS_DELETE, 8, 8, false",
+    "ALWAYS_DELETE, 7, -1, false",
+    "ALWAYS_DELETE, 7, -1, true"
+  })
   void aCircleAtAnotherTraegersCentreIsHandedOver_andTheAccountCanGo(
-      StaffCircleRule rule, Long centreOfAtMarking, Long centreOfAtDeletion) {
+      StaffCircleRule rule, Long centreOfAtMarking, Long centreOfAtDeletion, boolean joinsLate) {
     when(deletionSettings.circleRuleForStaffDeletion()).thenReturn(rule);
     long otherCentre = 2975L;
     long otherTenant = 8L;
@@ -442,7 +448,9 @@ class StaffAccountDeletionMariaDbIT {
           chatAgencies.deleteAll(chatAgencies.findByChat_Id(circleId));
           chatAgencies.save(new ChatAgency(circle, otherCentre));
           // Only a member may get it; its current and its prepared next room are on record.
-          takesPart(circleId, C, ParticipantRole.PARTICIPANT);
+          if (!joinsLate) {
+            takesPart(circleId, C, ParticipantRole.PARTICIPANT);
+          }
           chatRooms.save(new ChatMatrixRoom(room, circle, 0, TENANT));
           chatRooms.save(new ChatMatrixRoom(nextRoom, circle, 1, TENANT));
         });
@@ -488,8 +496,12 @@ class StaffAccountDeletionMariaDbIT {
                         sessions.findById(technicalId).orElseThrow(),
                         consultants.findById(A).orElseThrow(),
                         decision)))
-        .isTrue();
+        .isEqualTo(!joinsLate);
     TenantContext.setCurrentTenant(TenantContext.TECHNICAL_TENANT_ID);
+    if (joinsLate) {
+      sessions.deleteById(technicalId);
+      takesPart(circleId, C, ParticipantRole.PARTICIPANT);
+    }
     transactions.executeWithoutResult(
         ignored -> {
           due(A, NOW.minusMinutes(1), null);
@@ -511,13 +523,22 @@ class StaffAccountDeletionMariaDbIT {
       assertThat(consultants.findById(A)).isEmpty();
       assertThat(
               jdbc.queryForMap(
-                  "SELECT consultant_id, tenant_id, user_id FROM session WHERE id = :id",
-                  Map.of("id", technicalId)))
+                  "SELECT consultant_id, tenant_id, user_id FROM session"
+                      + " WHERE matrix_room_id = :room",
+                  Map.of("room", room)))
           .containsEntry("consultant_id", C)
           .containsEntry("tenant_id", otherTenant)
           .containsEntry("user_id", "group-chat-system-" + otherTenant);
+      // The members' rows name the session by its id.
+      assertThat(
+              jdbc.queryForObject(
+                  "SELECT COUNT(*) FROM group_chat_participant p JOIN session s ON s.id = p.chat_id"
+                      + " WHERE p.series_id = :circle AND s.matrix_room_id = :room",
+                  Map.of("circle", circleId, "room", room),
+                  Long.class))
+          .isEqualTo(joinsLate ? 1L : 0L);
     } finally {
-      jdbc.update("DELETE FROM session WHERE id = :id", Map.of("id", technicalId));
+      jdbc.update("DELETE FROM session WHERE matrix_room_id = :room", Map.of("room", room));
       jdbc.update(
           "DELETE FROM user WHERE user_id IN (:ids)",
           Map.of("ids", List.of(systemUser, "group-chat-system-" + otherTenant)));

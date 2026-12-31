@@ -9,10 +9,18 @@ import static org.springframework.test.web.client.response.MockRestResponseCreat
 
 import de.caritas.cob.userservice.api.adapters.keycloak.KeycloakService;
 import de.caritas.cob.userservice.api.adapters.matrix.MatrixSynapseService;
+import de.caritas.cob.userservice.api.adapters.matrix.MatrixSynapseService.RoomPurgeOutcome;
+import de.caritas.cob.userservice.api.admin.service.asker.GroupChatSystemAccounts;
 import de.caritas.cob.userservice.api.model.Admin.AdminType;
+import de.caritas.cob.userservice.api.model.Chat;
+import de.caritas.cob.userservice.api.model.ChatAgency;
+import de.caritas.cob.userservice.api.model.Consultant;
+import de.caritas.cob.userservice.api.model.ConversationType;
 import de.caritas.cob.userservice.api.model.Session;
 import de.caritas.cob.userservice.api.model.User;
 import de.caritas.cob.userservice.api.model.UserAgency;
+import de.caritas.cob.userservice.api.port.out.ChatAgencyRepository;
+import de.caritas.cob.userservice.api.port.out.ChatRepository;
 import de.caritas.cob.userservice.api.port.out.IdentityLogin;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
 import de.caritas.cob.userservice.api.port.out.UserAgencyRepository;
@@ -21,6 +29,7 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -67,12 +76,15 @@ class CentreDeletionTenantReachIT {
   private static final long CENTRE = 777L;
   private static final long ANOTHER_CENTRE = 778L;
   private static final String DELETION = "/useradmin/agencies/" + CENTRE + "/deletion";
+  private static final String GROUP_ROOM = "!group-of-another-tenant:synthetic.oriso.test";
 
   @LocalServerPort private int port;
   @Autowired private TenantFixtures fixtures;
   @Autowired private SessionRepository sessions;
   @Autowired private UserRepository users;
   @Autowired private UserAgencyRepository memberships;
+  @Autowired private ChatRepository chats;
+  @Autowired private ChatAgencyRepository chatCentres;
 
   @Autowired
   @Qualifier("restTemplate")
@@ -84,6 +96,8 @@ class CentreDeletionTenantReachIT {
   private MockRestServiceServer downstream;
   private String centreInAgencyService;
   private final List<Long> createdMemberships = new ArrayList<>();
+  private final List<Long> createdGroups = new ArrayList<>();
+  private final List<String> createdSystemUsers = new ArrayList<>();
 
   @BeforeEach
   void seed() {
@@ -105,7 +119,15 @@ class CentreDeletionTenantReachIT {
   @AfterEach
   void cleanUp() {
     Tenants.acrossAll(() -> createdMemberships.forEach(memberships::deleteById));
+    Tenants.acrossAll(
+        () ->
+            createdGroups.forEach(
+                group -> {
+                  chatCentres.deleteAll(chatCentres.findByChat_Id(group));
+                  chats.deleteById(group);
+                }));
     fixtures.removeAll();
+    Tenants.acrossAll(() -> createdSystemUsers.forEach(users::deleteById));
     TenantContext.clear();
     downstream.reset();
   }
@@ -214,6 +236,23 @@ class CentreDeletionTenantReachIT {
     assertThat(stored(theirs).getDeleteDate()).isNull();
   }
 
+  /** Nothing would delete the session later: its group and its room are gone. */
+  @Test
+  void aGroupOfTheOwnCentreGoesWithItsTechnicalSessionOfAnotherTenant() throws Exception {
+    centreBelongsTo(HOME);
+    when(matrix.purgeRoomOrConfirmGone(GROUP_ROOM)).thenReturn(RoomPurgeOutcome.PURGED);
+    var theirCounsellor = fixtures.consultant(OTHER);
+    var group = groupAtTheCentre(theirCounsellor);
+    var technical = technicalSession(theirCounsellor);
+    signInAsTenantAdmin();
+
+    var result = body(send("POST"));
+
+    assertThat(result.get("complete").asBoolean()).as(result.toString()).isTrue();
+    assertThat(Tenants.<Boolean>acrossAll(() -> chats.existsById(group))).isFalse();
+    assertThat(Tenants.<Boolean>acrossAll(() -> sessions.existsById(technical))).isFalse();
+  }
+
   private void assertThatTheirAccountStaysAndTheConversationHereGoes() throws Exception {
     var theirs = fixtures.adviceSeeker(OTHER);
     var sessionHere = fixtures.sessionIn(HOME, theirs, CENTRE, null);
@@ -274,6 +313,43 @@ class CentreDeletionTenantReachIT {
           createdMemberships.add(saved.getId());
           return saved;
         });
+  }
+
+  private Long groupAtTheCentre(Consultant owner) {
+    return Tenants.in(
+        owner.getTenantId(),
+        () -> {
+          var now = LocalDateTime.now();
+          var group =
+              chats.save(
+                  Chat.builder()
+                      .topic("Synthetic circle")
+                      .consultingTypeId(1)
+                      .initialStartDate(now.plusDays(1))
+                      .startDate(now.plusDays(1))
+                      .duration(60)
+                      .conversationType(ConversationType.SELF_HELP)
+                      .chatOwner(owner)
+                      .matrixRoomId(GROUP_ROOM)
+                      .createDate(now)
+                      .updateDate(now)
+                      .build());
+          createdGroups.add(group.getId());
+          chatCentres.save(new ChatAgency(group, CENTRE));
+          return group.getId();
+        });
+  }
+
+  private Long technicalSession(Consultant owner) {
+    var tenant = owner.getTenantId();
+    var systemUser =
+        Tenants.in(tenant, () -> GroupChatSystemAccounts.resolveOrCreate(users, tenant));
+    if (systemUser.getUserId().endsWith("-" + tenant)) {
+      createdSystemUsers.add(systemUser.getUserId());
+    }
+    var session = fixtures.sessionIn(tenant, systemUser, CENTRE, owner);
+    session.setMatrixRoomId(GROUP_ROOM);
+    return Tenants.in(tenant, () -> sessions.save(session)).getId();
   }
 
   private Session stored(Session session) {

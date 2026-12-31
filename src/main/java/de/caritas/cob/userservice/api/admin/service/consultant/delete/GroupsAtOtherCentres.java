@@ -3,14 +3,18 @@ package de.caritas.cob.userservice.api.admin.service.consultant.delete;
 import static de.caritas.cob.userservice.api.helper.CustomLocalDateTime.nowInUtc;
 import static de.caritas.cob.userservice.api.workflow.delete.model.DeletionSourceType.CONSULTANT;
 
+import com.neovisionaries.i18n.LanguageCode;
 import de.caritas.cob.userservice.api.admin.service.agency.CentreTenants;
 import de.caritas.cob.userservice.api.admin.service.asker.GroupChatSystemAccounts;
+import de.caritas.cob.userservice.api.facade.ChatConverter;
 import de.caritas.cob.userservice.api.model.Chat;
 import de.caritas.cob.userservice.api.model.Consultant;
 import de.caritas.cob.userservice.api.model.ConsultantAgency;
 import de.caritas.cob.userservice.api.model.GroupChatParticipant;
 import de.caritas.cob.userservice.api.model.GroupChatParticipant.ParticipantRole;
 import de.caritas.cob.userservice.api.model.Session;
+import de.caritas.cob.userservice.api.model.Session.RegistrationType;
+import de.caritas.cob.userservice.api.model.Session.SessionStatus;
 import de.caritas.cob.userservice.api.picture.ConsultantPictureStore;
 import de.caritas.cob.userservice.api.port.out.ChatAgencyRepository;
 import de.caritas.cob.userservice.api.port.out.ChatAgencyRow;
@@ -304,7 +308,7 @@ public class GroupsAtOtherCentres {
       var others = centresOfAnotherTraeger(centres, tenantByCentre, leaving);
       var candidates = eligible(chat, leaving, others, tenantByCentre, roster);
       if (!candidates.isEmpty()) {
-        return handOver(chat, leaving, candidates)
+        return handOver(chat, leaving, candidates, centres, tenantByCentre)
             ? Optional.empty()
             : Optional.of(Kept.TAKEOVER_FAILED);
       }
@@ -490,8 +494,18 @@ public class GroupsAtOtherCentres {
         .filter(StaffCircleService::isActive);
   }
 
-  private boolean handOver(Chat chat, Consultant leaving, List<Consultant> candidates) {
+  private boolean handOver(
+      Chat chat,
+      Consultant leaving,
+      List<Consultant> candidates,
+      List<Long> centres,
+      Map<Long, Long> tenantByCentre) {
     for (var candidate : candidates) {
+      var centre =
+          centres.stream()
+              .filter(at -> Objects.equals(candidate.getTenantId(), tenantByCentre.get(at)))
+              .findFirst()
+              .orElse(centres.getFirst());
       try {
         var transaction = new TransactionTemplate(transactionManager);
         transaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
@@ -499,7 +513,7 @@ public class GroupsAtOtherCentres {
             TenantContext.supplyAcrossTenants(
                 () ->
                     transaction.execute(
-                        status -> takeOver(chat.getId(), leaving, candidate.getId())));
+                        status -> takeOver(chat.getId(), leaving, candidate.getId(), centre)));
         takeoverNotifications.notifyNewOwner(takenOver, leaving.getId());
         return true;
       } catch (TransientDataAccessException
@@ -522,7 +536,7 @@ public class GroupsAtOtherCentres {
   }
 
   private StaffCircleService.HandedOver takeOver(
-      Long chatId, Consultant leaving, String newOwnerId) {
+      Long chatId, Consultant leaving, String newOwnerId, Long centre) {
     // Counsellor rows before the chat, in the order every other group writer keeps.
     Consultant newOwner;
     if (leaving.getId().compareTo(newOwnerId) < 0) {
@@ -542,15 +556,15 @@ public class GroupsAtOtherCentres {
       throw new IllegalStateException("The counsellor may no longer take part in the group chat");
     }
     var room = chat.getMatrixRoomId();
-    var technical =
-        room == null
-            ? null
-            : sessionRepository
-                .findByMatrixRoomId(room)
-                .filter(GroupChatSystemAccounts::isTechnicalSession)
-                .orElse(null);
-    if (technical != null) {
-      rehome(technical, newOwner);
+    if (room != null) {
+      var inRoom = sessionRepository.findByMatrixRoomId(room);
+      inRoom
+          .filter(GroupChatSystemAccounts::isTechnicalSession)
+          .ifPresent(technical -> rehome(technical, newOwner));
+      // The case of a private chat was passed on or closed when its owner was marked.
+      if (inRoom.isEmpty() && !chat.isMembersOnly()) {
+        replaceTechnicalSession(chat, newOwner, centre);
+      }
     }
     var kind =
         StaffCircleService.isCircle(chat)
@@ -571,6 +585,37 @@ public class GroupsAtOtherCentres {
     session.setUser(
         GroupChatSystemAccounts.resolveOrCreate(userRepository, newOwner.getTenantId()));
     sessionRepository.save(session);
+  }
+
+  /**
+   * The marking deleted the technical session of a group nobody of another Träger could get then.
+   * Somebody may have joined or changed the Träger since, or the account was marked before {@link
+   * #decide} knew of such groups. The values are those of a new group, see {@code
+   * CreateChatFacade}.
+   */
+  private void replaceTechnicalSession(Chat chat, Consultant newOwner, Long centre) {
+    var session = new Session();
+    session.setConsultant(newOwner);
+    session.setTenantId(newOwner.getTenantId());
+    session.setUser(
+        GroupChatSystemAccounts.resolveOrCreate(userRepository, newOwner.getTenantId()));
+    session.setMatrixRoomId(chat.getMatrixRoomId());
+    session.setAgencyId(centre);
+    session.setConsultingTypeId(Objects.requireNonNullElse(chat.getConsultingTypeId(), 0));
+    session.setConversationType(ChatConverter.conversationTypeOf(chat));
+    session.setPostcode("00000");
+    session.setStatus(SessionStatus.IN_PROGRESS);
+    session.setRegistrationType(RegistrationType.REGISTERED);
+    session.setTeamSession(true);
+    session.setLanguageCode(LanguageCode.de);
+    session.setIsConsultantDirectlySet(false);
+    session.setCreateDate(nowInUtc());
+    session.setUpdateDate(nowInUtc());
+    var sessionId = sessionRepository.save(session).getId();
+    // The members' rows name the session by its id.
+    var roster = participantRepository.findBySeriesIdForUpdate(chat.getId());
+    roster.forEach(row -> row.setChatId(sessionId));
+    participantRepository.saveAll(roster);
   }
 
   /** A message from the takeover can name a Matrix account, which names a person. */

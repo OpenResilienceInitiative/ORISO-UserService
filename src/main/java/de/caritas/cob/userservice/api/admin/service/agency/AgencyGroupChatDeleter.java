@@ -242,11 +242,15 @@ public class AgencyGroupChatDeleter {
     if (chat.isMembersOnly() || StringUtils.isBlank(chat.getMatrixRoomId())) {
       return;
     }
-    // It may be another Träger's by now, which the admin of this one does not see.
-    TenantContext.supplyAcrossTenants(
-            () -> sessionRepository.findByMatrixRoomId(chat.getMatrixRoomId()))
-        .filter(GroupChatSystemAccounts::isTechnicalSession)
-        .ifPresent(sessionDeleteService::deleteTechnicalSession);
+    // It may be another Träger's by now, which the admin of this one does not see. The deletion
+    // reads the row once more: outside this context it would find nothing and not fail either.
+    TenantContext.runIn(
+        TenantContext.TECHNICAL_TENANT_ID,
+        () ->
+            sessionRepository
+                .findByMatrixRoomId(chat.getMatrixRoomId())
+                .filter(GroupChatSystemAccounts::isTechnicalSession)
+                .ifPresent(sessionDeleteService::deleteTechnicalSession));
   }
 
   private void purgeStrictly(Long chatId, String room) {

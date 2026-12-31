@@ -60,6 +60,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.ArgumentCaptor;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.dao.QueryTimeoutException;
@@ -134,6 +135,14 @@ class GroupsAtOtherCentresTest {
     when(rows.lockActiveConsultant("colleague")).thenReturn(colleague);
     when(chats.findByIdForUpdate(CHAT)).thenReturn(Optional.of(chat));
     when(takeover.takeOver(CHAT, leaving, "colleague")).thenReturn(chat);
+    lenient()
+        .when(sessions.save(any()))
+        .thenAnswer(
+            call -> {
+              Session session = call.getArgument(0);
+              session.setId(99L);
+              return session;
+            });
     when(logScrubber.scrub(any()))
         .thenAnswer(call -> ((String) call.getArgument(0)).replace("@anna:oriso", "mx#1"));
   }
@@ -165,6 +174,50 @@ class GroupsAtOtherCentresTest {
     assertThat(technical.getUser()).isSameAs(systemUser);
     assertThat(technical.getConsultant()).isSameAs(colleague);
     assertThat(errors).isEmpty();
+  }
+
+  /**
+   * It went when the owner was marked: before this version, or while nobody of another Träger took
+   * part yet.
+   */
+  @Test
+  void theNewOwnerGetsATechnicalSession_When_theFormerOneIsGone() {
+    centreIsGone();
+    member(colleague, ParticipantRole.PARTICIPANT);
+    when(rosters.findBySeriesIdForUpdate(CHAT)).thenReturn(roster);
+    chat.setConsultingTypeId(4);
+    var systemUser = new User();
+    systemUser.setUserId("group-chat-system-2");
+    when(users.findByUserIdAndDeleteDateIsNull("group-chat-system-2"))
+        .thenReturn(Optional.of(systemUser));
+
+    assertThat(handOver()).isEmpty();
+
+    var session = savedSession();
+    assertThat(session.getMatrixRoomId()).isEqualTo(ROOM);
+    assertThat(session.getConsultant()).isSameAs(colleague);
+    assertThat(session.getTenantId()).isEqualTo(2L);
+    assertThat(session.getUser()).isSameAs(systemUser);
+    assertThat(session.getAgencyId()).isEqualTo(CENTRE);
+    assertThat(session.getConsultingTypeId()).isEqualTo(4);
+    assertThat(session.getConversationType()).isEqualTo(ConversationType.SELF_HELP);
+    assertThat(session.getStatus()).isEqualTo(Session.SessionStatus.IN_PROGRESS);
+    assertThat(session.isTeamSession()).isTrue();
+    assertThat(roster).extracting(GroupChatParticipant::getChatId).containsExactly(99L);
+    assertThat(errors).isEmpty();
+  }
+
+  /** The colleagues of its centre find the group there. */
+  @Test
+  void aNewTechnicalSessionIsAtTheCentreOfTheNewOwnersTraeger() {
+    when(chatCentres.findAgencyIdsByChatIds(List.of(CHAT)))
+        .thenReturn(List.of(new ChatAgencyRow(CHAT, CENTRE), new ChatAgencyRow(CHAT, 8L)));
+    when(centreTenants.of(any())).thenReturn(Map.of(CENTRE, 1L, 8L, 2L));
+    member(colleague, ParticipantRole.PARTICIPANT);
+
+    assertThat(handOver()).isEmpty();
+
+    assertThat(savedSession().getAgencyId()).isEqualTo(8L);
   }
 
   @Test
@@ -683,6 +736,8 @@ class GroupsAtOtherCentresTest {
 
     verify(takeover).takeOver(CHAT, leaving, "member");
     verify(takeover, never()).takeOver(CHAT, leaving, "colleague");
+    // Its case is closed or passed on when the owner is marked, and is not reopened here.
+    verify(sessions, never()).save(any());
   }
 
   /** Leads before other members, members before counsellors the Träger's scope admits. */
@@ -740,6 +795,12 @@ class GroupsAtOtherCentresTest {
     assertThat(handOver()).containsExactly(chat);
 
     assertThat(errors).hasSize(1);
+  }
+
+  private Session savedSession() {
+    var saved = ArgumentCaptor.forClass(Session.class);
+    verify(sessions).save(saved.capture());
+    return saved.getValue();
   }
 
   private void platformWideTeamChat() {
