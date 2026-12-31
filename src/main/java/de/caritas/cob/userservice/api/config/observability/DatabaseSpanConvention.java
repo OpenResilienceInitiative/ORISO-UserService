@@ -11,15 +11,18 @@ import org.springframework.context.annotation.Configuration;
 import org.springframework.web.context.request.RequestContextHolder;
 
 /**
- * Database calls as trace spans with system and operation only. The library's default would export
- * the SQL text, which can contain personal data.
+ * Database calls as trace spans with system and operation; the library itself adds the database's
+ * name, host and port. Its default would also export the SQL text, which can contain personal data.
  */
 @Configuration
 public class DatabaseSpanConvention implements QueryObservationConvention {
 
   private static final Set<String> OPERATIONS = Set.of("SELECT", "INSERT", "UPDATE", "DELETE");
 
-  /** Scheduled tasks poll the database all day; their spans would outnumber all others. */
+  /**
+   * Scheduled tasks poll the database all day; their spans would outnumber all others.
+   * {@code @Async} work is left out too: it does not carry the trace of its request.
+   */
   @Bean
   ObservationPredicate databaseSpansOnlyInsideRequests() {
     return (name, context) ->

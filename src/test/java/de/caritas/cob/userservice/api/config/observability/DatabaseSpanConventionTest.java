@@ -6,17 +6,21 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.observation.DefaultMeterObservationHandler;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import io.micrometer.observation.Observation;
+import io.micrometer.observation.ObservationRegistry;
 import io.opentelemetry.api.common.AttributeKey;
 import io.opentelemetry.api.trace.SpanKind;
 import io.opentelemetry.sdk.common.CompletableResultCode;
 import io.opentelemetry.sdk.trace.SdkTracerProvider;
 import io.opentelemetry.sdk.trace.data.SpanData;
 import io.opentelemetry.sdk.trace.export.SpanExporter;
+import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
+import javax.sql.DataSource;
 import net.ttddyy.observation.boot.autoconfigure.DataSourceObservationAutoConfiguration;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -28,7 +32,10 @@ import org.springframework.boot.micrometer.tracing.autoconfigure.MicrometerTraci
 import org.springframework.boot.micrometer.tracing.opentelemetry.autoconfigure.OpenTelemetryTracingAutoConfiguration;
 import org.springframework.boot.opentelemetry.autoconfigure.OpenTelemetrySdkAutoConfiguration;
 import org.springframework.boot.test.context.ConfigDataApplicationContextInitializer;
+import org.springframework.boot.test.context.assertj.AssertableApplicationContext;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
+import org.springframework.boot.test.context.runner.ContextConsumer;
+import org.springframework.context.ApplicationContext;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.web.context.request.RequestContextHolder;
@@ -76,6 +83,33 @@ class DatabaseSpanConventionTest {
     assertThat(span.getAttributes().get(AttributeKey.stringKey("db.system"))).isEqualTo("mariadb");
     assertThat(span.getAttributes().get(AttributeKey.stringKey("db.operation")))
         .isEqualTo("SELECT");
+    assertThat(span.getAttributes().asMap().keySet())
+        .extracting(AttributeKey::getKey)
+        .containsExactlyInAnyOrder("db.system", "db.operation", "peer.service");
+  }
+
+  @Test
+  void queriesBelongToTheTraceOfTheirRequest() {
+    runInContext(
+        context ->
+            Observation.createNotStarted("request", context.getBean(ObservationRegistry.class))
+                .observe(() -> jdbc(context).queryForList("select 1")));
+
+    assertThat(spans).extracting(SpanData::getName).containsExactly("SELECT", "request");
+    assertThat(spans.get(0).getTraceId()).isEqualTo(spans.get(1).getTraceId());
+    assertThat(spans.get(0).getParentSpanId()).isEqualTo(spans.get(1).getSpanId());
+  }
+
+  @Test
+  void databaseErrorsReachTheCallerUnchanged() {
+    runInContext(
+        context -> {
+          var connection = context.getBean(DataSource.class).getConnection();
+          var statement = connection.createStatement();
+          connection.close();
+          assertThatThrownBy(() -> statement.executeQuery("select 1"))
+              .isInstanceOf(SQLException.class);
+        });
   }
 
   @Test
@@ -121,11 +155,19 @@ class DatabaseSpanConventionTest {
     RequestContextHolder.resetRequestAttributes();
   }
 
+  private static JdbcTemplate jdbc(ApplicationContext context) {
+    return new JdbcTemplate(context.getBean(DataSource.class));
+  }
+
   private void run(Consumer<JdbcTemplate> work) {
+    runInContext(context -> work.accept(jdbc(context)));
+  }
+
+  private void runInContext(ContextConsumer<AssertableApplicationContext> work) {
     runner.run(
         context -> {
           assertThat(context).hasNotFailed();
-          work.accept(new JdbcTemplate(context.getBean(javax.sql.DataSource.class)));
+          work.accept(context);
           context.getBean(SdkTracerProvider.class).forceFlush().join(5, TimeUnit.SECONDS);
         });
   }
