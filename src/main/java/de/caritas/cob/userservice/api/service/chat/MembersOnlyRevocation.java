@@ -3,7 +3,10 @@ package de.caritas.cob.userservice.api.service.chat;
 import static de.caritas.cob.userservice.api.helper.CustomLocalDateTime.nowInUtc;
 
 import de.caritas.cob.userservice.api.actions.chat.MatrixChatShutdownService;
+import de.caritas.cob.userservice.api.adapters.matrix.MatrixSynapseService;
 import de.caritas.cob.userservice.api.admin.service.asker.GroupChatSystemAccounts;
+import de.caritas.cob.userservice.api.exception.httpresponses.CustomValidationHttpStatusException;
+import de.caritas.cob.userservice.api.exception.httpresponses.customheader.HttpStatusExceptionReason;
 import de.caritas.cob.userservice.api.model.Chat;
 import de.caritas.cob.userservice.api.model.Consultant;
 import de.caritas.cob.userservice.api.model.GroupChatParticipant;
@@ -30,6 +33,7 @@ import java.util.function.Consumer;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.lang3.StringUtils;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Component;
 
 /**
@@ -68,6 +72,7 @@ public class MembersOnlyRevocation {
       callIdentityErasure;
   private final TeamDiscussionRoomCleanupService roomCleanupService;
   private final TechnicalSessionHome technicalSessionHome;
+  private final MatrixSynapseService matrixSynapseService;
 
   /**
    * Call before the participation of {@code leaving} is deleted, in the same transaction. Does
@@ -238,9 +243,93 @@ public class MembersOnlyRevocation {
         continue;
       }
       if (!anotherParticipantUsesTheMatrixAccountOf(leaving, chat)) {
+        keepRoomOwnedBeforeLeave(chat, leaving);
         membershipService.removeParticipantFromRoom(chat, leaving.getMatrixUserId());
       }
     }
+  }
+
+  /**
+   * Call right before {@code leaving} leaves the room of a members-only chat. Such a room is made
+   * with its creator as the only member at the owner's level (100), and the technical admin is not
+   * in it. When the leaving member is the only one left at that level, a remaining participant gets
+   * it first, read back from the room. Does nothing for an ordinary chat, or for a deleted one.
+   *
+   * @throws CustomValidationHttpStatusException 502 when the level could not be handed on; the
+   *     caller must not let the member leave then, and rolls back to be repeated
+   */
+  public void keepRoomOwnedBeforeLeave(Chat chat, Consultant leaving) {
+    if (chat == null || !chat.isMembersOnly() || chat.isDeletionPending() || leaving == null) {
+      return;
+    }
+    var roomId = membershipService.resolveMatrixRoomId(chat);
+    var leavingMatrixUserId = leaving.getMatrixUserId();
+    if (StringUtils.isBlank(roomId) || StringUtils.isBlank(leavingMatrixUserId)) {
+      return;
+    }
+    var onlyOwner =
+        matrixSynapseService
+            .isOnlyRoomOwner(roomId, leavingMatrixUserId)
+            .orElseThrow(() -> ownershipNotHandedOn(chat));
+    if (!onlyOwner) {
+      return;
+    }
+    var candidates = roomSuccessorsOf(chat, leaving);
+    if (candidates.isEmpty()) {
+      log.warn("Group chat {} has nobody who could take over its room", chat.getId());
+      return;
+    }
+    var members =
+        matrixSynapseService.getRoomMembers(roomId).orElseThrow(() -> ownershipNotHandedOn(chat));
+    // Somebody already in the room first; otherwise the leaving member brings one in.
+    var successor =
+        candidates.stream()
+            .filter(members::contains)
+            .findFirst()
+            .or(
+                () ->
+                    candidates.stream()
+                        .filter(
+                            id ->
+                                membershipService.addMemberToRoom(roomId, leavingMatrixUserId, id))
+                        .findFirst())
+            .orElseThrow(() -> ownershipNotHandedOn(chat));
+    if (!matrixSynapseService.handRoomOwnership(roomId, leavingMatrixUserId, successor)) {
+      throw ownershipNotHandedOn(chat);
+    }
+  }
+
+  /**
+   * The Matrix ids of the remaining active participants, in the order in which they take over the
+   * room: the chat's primary owner, then as {@link #nextOwnerOf} ranks them.
+   */
+  private List<String> roomSuccessorsOf(Chat chat, Consultant leaving) {
+    var primary = chat.getChatOwner() == null ? null : chat.getChatOwner().getId();
+    return TenantContext.supplyAcrossTenants(
+        () ->
+            participantRepository.findBySeriesId(chat.getId()).stream()
+                .filter(member -> !leaving.getId().equals(member.getConsultantId()))
+                .sorted(
+                    Comparator.comparing(
+                            (GroupChatParticipant member) ->
+                                !member.getConsultantId().equals(primary))
+                        .thenComparing(BY_SUCCESSION))
+                .map(
+                    member ->
+                        consultantRepository.findByIdAndDeleteDateIsNull(member.getConsultantId()))
+                .flatMap(Optional::stream)
+                .map(Consultant::getMatrixUserId)
+                .filter(StringUtils::isNotBlank)
+                .filter(id -> !id.equals(leaving.getMatrixUserId()))
+                .toList());
+  }
+
+  private static CustomValidationHttpStatusException ownershipNotHandedOn(Chat chat) {
+    log.warn(
+        "The room of group chat {} could not be handed on; its owner does not leave it yet",
+        chat.getId());
+    return new CustomValidationHttpStatusException(
+        HttpStatusExceptionReason.INTERNAL_CHAT_MEMBERSHIP_FAILED, HttpStatus.BAD_GATEWAY);
   }
 
   /** Two accounts can share a Matrix id: the one who stays would leave the room as well. */
@@ -264,7 +353,8 @@ public class MembersOnlyRevocation {
    * active participant who takes the chat over (an owner, else a co-moderator, else the
    * longest-standing participant, the lowest id) becomes {@link Chat#getChatOwner()} when the
    * leaving consultant was it, and an OWNER when no owner is left. A participant made owner is
-   * raised to the Matrix moderator level; the owner level (100) stays with the room creator.
+   * raised to the Matrix moderator level; the owner level (100) is handed on only when its last
+   * holder leaves the room ({@link #keepRoomOwnedBeforeLeave}).
    *
    * @return {@code false} when nobody active remains to own the chat
    */
@@ -315,11 +405,7 @@ public class MembersOnlyRevocation {
         () ->
             participantRepository.findBySeriesId(chat.getId()).stream()
                 .filter(member -> !leavingConsultantId.equals(member.getConsultantId()))
-                .sorted(
-                    Comparator.comparing((GroupChatParticipant member) -> rank(member.getRole()))
-                        .thenComparing(
-                            GroupChatParticipant::getId,
-                            Comparator.nullsLast(Comparator.naturalOrder())))
+                .sorted(BY_SUCCESSION)
                 .flatMap(
                     member ->
                         consultantRepository
@@ -332,6 +418,11 @@ public class MembersOnlyRevocation {
   private static int rank(ParticipantRole role) {
     return role == ParticipantRole.OWNER ? 0 : role == ParticipantRole.CO_MODERATOR ? 1 : 2;
   }
+
+  private static final Comparator<GroupChatParticipant> BY_SUCCESSION =
+      Comparator.comparing((GroupChatParticipant member) -> rank(member.getRole()))
+          .thenComparing(
+              GroupChatParticipant::getId, Comparator.nullsLast(Comparator.naturalOrder()));
 
   private void retire(Chat chat) {
     TenantContext.supplyAcrossTenants(

@@ -230,6 +230,7 @@ public class GroupChatRoleService {
     // Taken back before the leave: a level left behind would return with a later rejoin.
     // A moderator's level is strict, so removal rolls back when Matrix still holds it.
     dropModeratorLevel(series, targetConsultant.getMatrixUserId(), wasModerator);
+    revocation.keepRoomOwnedBeforeLeave(series, targetConsultant);
     groupChatMembershipService.removeParticipantFromRoom(
         series, targetConsultant.getMatrixUserId());
   }
@@ -269,6 +270,7 @@ public class GroupChatRoleService {
       dropModeratorLevel(series, consultant.getMatrixUserId(), wasModerator);
     }
 
+    revocation.keepRoomOwnedBeforeLeave(series, consultant);
     groupChatMembershipService.removeParticipantFromRoom(series, consultant.getMatrixUserId());
   }
 

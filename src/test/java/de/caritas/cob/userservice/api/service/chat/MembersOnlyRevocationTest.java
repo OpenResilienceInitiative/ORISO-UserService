@@ -64,7 +64,8 @@ class MembersOnlyRevocationTest {
           moderatorPower,
           callErasure,
           roomCleanup,
-          mock(TechnicalSessionHome.class));
+          mock(TechnicalSessionHome.class),
+          mock(de.caritas.cob.userservice.api.adapters.matrix.MatrixSynapseService.class));
 
   private final Consultant creator = consultant("creator");
   private final Consultant owner = consultant("owner");
