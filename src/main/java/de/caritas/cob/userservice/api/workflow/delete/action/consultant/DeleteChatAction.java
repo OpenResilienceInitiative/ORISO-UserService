@@ -43,13 +43,17 @@ public class DeleteChatAction implements ActionCommand<ConsultantDeletionWorkflo
   /**
    * Purges the Matrix rooms of all chats and deletes the chats in the database. Only the chat's
    * rows know its rooms: a chat with a room that cannot be purged stays, keeps the account row with
-   * it, and the next run tries again (ORISO-Frontend#2974).
+   * it, and the next run tries again (ORISO-Frontend#2974). Chats that {@link
+   * HandOverGroupsAtOtherCentresAction} kept are left alone.
    *
    * @param actionTarget the {@link ConsultantDeletionWorkflowDTO} containing the {@link Consultant}
    */
   @Override
   public void execute(ConsultantDeletionWorkflowDTO actionTarget) {
-    var chatsByChatOwner = this.chatRepository.findByChatOwner(actionTarget.getConsultant());
+    var chatsByChatOwner =
+        this.chatRepository.findByChatOwner(actionTarget.getConsultant()).stream()
+            .filter(chat -> !actionTarget.getKeptChatIds().contains(chat.getId()))
+            .toList();
 
     try {
       for (var chat : chatsByChatOwner) participationHistory.deleteSeries(chat);

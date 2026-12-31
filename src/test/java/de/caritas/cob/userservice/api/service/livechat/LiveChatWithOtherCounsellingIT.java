@@ -1,6 +1,7 @@
 package de.caritas.cob.userservice.api.service.livechat;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.never;
@@ -15,6 +16,7 @@ import de.caritas.cob.userservice.api.actions.session.SendFinishedAnonymousConve
 import de.caritas.cob.userservice.api.actions.user.DeactivateKeycloakUserActionCommand;
 import de.caritas.cob.userservice.api.config.JpaAuditingConfiguration;
 import de.caritas.cob.userservice.api.conversation.facade.FinishAnonymousConversationFacade;
+import de.caritas.cob.userservice.api.exception.httpresponses.ConflictException;
 import de.caritas.cob.userservice.api.helper.AuthenticatedUser;
 import de.caritas.cob.userservice.api.model.ConversationType;
 import de.caritas.cob.userservice.api.model.Session;
@@ -27,9 +29,13 @@ import de.caritas.cob.userservice.api.port.out.SessionRepository;
 import de.caritas.cob.userservice.api.port.out.UserRepository;
 import de.caritas.cob.userservice.api.service.chat.MembersOnlyChatAccess;
 import de.caritas.cob.userservice.api.service.deletionsettings.SettingTimeline;
+import de.caritas.cob.userservice.api.service.matrix.InquiryAcceptanceNoticeStore;
 import de.caritas.cob.userservice.api.service.matrix.MatrixSessionSystemMessageService;
 import de.caritas.cob.userservice.api.service.notification.EventNotificationService;
+import de.caritas.cob.userservice.api.service.session.AgencyEnquiryRoomDecisions;
+import de.caritas.cob.userservice.api.service.session.SessionOwnershipService;
 import de.caritas.cob.userservice.api.service.session.SessionService;
+import de.caritas.cob.userservice.api.service.session.TeamSessionReadOnlyService;
 import de.caritas.cob.userservice.api.tenant.TenantContext;
 import de.caritas.cob.userservice.api.tenant.TenantFilterParameterResolver;
 import de.caritas.cob.userservice.api.workflow.accountinactivity.AccountInactivityEffects;
@@ -78,6 +84,7 @@ import org.springframework.transaction.annotation.Transactional;
   LiveChatAccountClaimService.class,
   GuestAccountRetention.class,
   LiveChatInactivityFence.class,
+  SessionOwnershipService.class,
   ArchivedBeforeCleanupStart.class,
   AnonymousUserDeletionBatch.class,
   AnonymousUserDeletionCandidates.class,
@@ -101,6 +108,8 @@ class LiveChatWithOtherCounsellingIT {
   @Autowired private SessionRepository sessions;
   @Autowired private ConsultantRepository consultants;
   @Autowired private LiveChatAccountClaimRepository claims;
+  @Autowired private LiveChatAccountClaimService claimService;
+  @Autowired private SessionOwnershipService ownership;
   @Autowired private JdbcTemplate jdbc;
 
   @MockitoBean private IdentityDeactivator identity;
@@ -113,6 +122,9 @@ class LiveChatWithOtherCounsellingIT {
   @MockitoBean private AccountInactivityEffects accountInactivityEffects;
   @MockitoBean private AnonymousUserDeletionUnit accountDeletion;
   @MockitoBean private MarkedSessionPurgeService chatDeletion;
+  @MockitoBean private AgencyEnquiryRoomDecisions roomDecisions;
+  @MockitoBean private InquiryAcceptanceNoticeStore acceptanceNotices;
+  @MockitoBean private TeamSessionReadOnlyService teamSessionReadOnly;
 
   private final List<String> createdUsers = new ArrayList<>();
   private final List<Long> createdSessions = new ArrayList<>();
@@ -257,6 +269,46 @@ class LiveChatWithOtherCounsellingIT {
     assertThat(isMarked(ended)).isTrue();
     assertThat(claims.existsById(guest)).isFalse();
     assertThat(users.takesPartInGroupChat(guest)).isTrue();
+  }
+
+  @Test
+  void aGuestInAGroupChatLosesOnlyTheExpiredWaitingChat() {
+    var guest = adviceSeeker(HERE);
+    var waiting = session(guest, HERE, RegistrationType.ANONYMOUS, true);
+    jdbc.update("UPDATE session SET consultant_id = NULL WHERE id = ?", waiting);
+    change(waiting, SessionStatus.NEW, LONG_AGO);
+    joinGroupChat(guest);
+
+    assertThat(claimService.claimExpiredQueueCleanup(guest, LocalDateTime.now())).isFalse();
+    assertThat(claimService.claimExpiredQueueChatsOfKeptAccount(guest, LocalDateTime.now()))
+        .containsExactly(waiting);
+
+    assertThat(isMarked(waiting)).isTrue();
+    assertThat(claims.existsById(guest)).isFalse();
+    assertThat(users.takesPartInGroupChat(guest)).isTrue();
+  }
+
+  /** Marked and not yet purged: accepted now, a running conversation would be purged. */
+  @Test
+  void theMarkedWaitingChatOfAGuestInAGroupChatCanNoLongerBeAccepted() {
+    var guest = adviceSeeker(HERE);
+    var waiting = session(guest, HERE, RegistrationType.ANONYMOUS, true);
+    var counsellorId = sessions.findById(waiting).orElseThrow().getConsultant().getId();
+    jdbc.update("UPDATE session SET consultant_id = NULL WHERE id = ?", waiting);
+    change(waiting, SessionStatus.NEW, LONG_AGO);
+    joinGroupChat(guest);
+    claimService.claimExpiredQueueChatsOfKeptAccount(guest, LocalDateTime.now());
+
+    // Read after the mark was committed, as an accepting counsellor does.
+    var marked = sessions.findById(waiting).orElseThrow();
+    var accepting = consultants.findById(counsellorId).orElseThrow();
+    assertThatThrownBy(
+            () -> ownership.updateOwnerAndStatus(marked, accepting, SessionStatus.IN_PROGRESS))
+        .isInstanceOf(ConflictException.class);
+
+    var after = sessions.findById(waiting).orElseThrow();
+    assertThat(after.getStatus()).isEqualTo(SessionStatus.NEW);
+    assertThat(after.getConsultant()).isNull();
   }
 
   @Test

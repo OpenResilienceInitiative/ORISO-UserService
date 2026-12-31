@@ -40,6 +40,7 @@ public class GroupChatRoleService {
   private final GroupChatMatrixCleanupService matrixCleanup;
   private final EntityManager entityManager;
   private final GroupModeratorPowerService moderatorPower;
+  private final TechnicalSessionHome technicalSessionHome;
 
   @Transactional
   public void changeRole(
@@ -187,6 +188,7 @@ public class GroupChatRoleService {
     participantRepository.save(actor);
     participantRepository.save(target);
     chatRepository.save(series);
+    technicalSessionHome.followOwner(series);
     // The new primary owner is a moderator; the former one stays a co-moderator. Raised only once
     // the transfer has committed.
     moderatorPower.grantModeratorsAfterCommit(

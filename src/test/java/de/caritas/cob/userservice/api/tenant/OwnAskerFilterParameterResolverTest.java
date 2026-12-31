@@ -72,6 +72,13 @@ class OwnAskerFilterParameterResolverTest {
   }
 
   @Test
+  void anAdviceSeekerNamedOnlyByAClientRoleIsTheOwnerToo() {
+    signInWithClaims(Map.of("resource_access", Map.of("app", Map.of("roles", List.of("user")))));
+    assertThat(resolver.get()).isEqualTo("caller");
+    assertThat(isActingWithFurtherRole("caller")).isFalse();
+  }
+
+  @Test
   void noKnownRoleNoCallerAndAGuestMatchNothing() {
     signInWith(List.of("offline_access"));
     assertThat(resolver.get()).isEmpty();

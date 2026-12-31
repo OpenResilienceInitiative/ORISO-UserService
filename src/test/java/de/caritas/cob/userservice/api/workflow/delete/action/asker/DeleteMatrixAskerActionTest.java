@@ -49,6 +49,14 @@ public class DeleteMatrixAskerActionTest {
 
   @Mock private ConsultantRepository consultantRepository;
 
+  @Mock private de.caritas.cob.userservice.api.port.out.ChatRepository chatRepository;
+
+  @Mock
+  private de.caritas.cob.userservice.api.port.out.ChatMatrixRoomRepository chatMatrixRoomRepository;
+
+  @Mock
+  private de.caritas.cob.userservice.api.service.chat.TechnicalSessionHome technicalSessionHome;
+
   @BeforeEach
   public void setup() {
     lenient().when(sessionRepository.findByUser(any(User.class))).thenReturn(emptyList());

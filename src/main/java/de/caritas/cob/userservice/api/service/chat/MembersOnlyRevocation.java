@@ -67,6 +67,7 @@ public class MembersOnlyRevocation {
   private final de.caritas.cob.userservice.api.service.matrix.CallIdentityErasure
       callIdentityErasure;
   private final TeamDiscussionRoomCleanupService roomCleanupService;
+  private final TechnicalSessionHome technicalSessionHome;
 
   /**
    * Call before the participation of {@code leaving} is deleted, in the same transaction. Does
@@ -285,6 +286,7 @@ public class MembersOnlyRevocation {
             chat.setChatOwner(successor.account());
             chat.setUpdateDate(nowInUtc());
             chatRepository.save(chat);
+            technicalSessionHome.followOwner(chat);
           }
           return null;
         });

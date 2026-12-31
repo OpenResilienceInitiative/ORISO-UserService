@@ -54,6 +54,10 @@ public class ConsultantAdminServiceTest {
   @Mock
   private de.caritas.cob.userservice.api.service.matrix.CallIdentityErasure callIdentityErasure;
 
+  @Mock
+  private de.caritas.cob.userservice.api.admin.service.consultant.delete.GroupsAtOtherCentres
+      groupsAtOtherCentres;
+
   @Mock private ConsultantRepository consultantRepository;
   @Mock private de.caritas.cob.userservice.api.picture.ConsultantPictureStore pictureStore;
 

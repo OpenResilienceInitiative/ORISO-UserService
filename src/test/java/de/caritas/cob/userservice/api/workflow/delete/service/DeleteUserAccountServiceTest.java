@@ -410,8 +410,8 @@ public class DeleteUserAccountServiceTest {
     when(this.actionsRegistry.buildContainerForType(ConsultantDeletionWorkflowDTO.class))
         .thenReturn(
             this.commandMockProvider.getActionContainer(ConsultantDeletionWorkflowDTO.class));
-    // The account, its login, its Matrix account; then the nightly run has the lease.
-    var held = java.util.List.of(true, true, true, false).iterator();
+    // The account, its login, its group chats, its Matrix account; then the run loses the lease.
+    var held = java.util.List.of(true, true, true, true, false).iterator();
 
     deleteUserAccountService.deleteDueConsultants(held::next);
 

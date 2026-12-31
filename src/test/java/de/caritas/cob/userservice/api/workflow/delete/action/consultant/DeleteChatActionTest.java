@@ -74,6 +74,21 @@ public class DeleteChatActionTest {
   }
 
   @Test
+  public void execute_Should_leaveAKeptChatAlone() {
+    var chats = new EasyRandom().objects(Chat.class, 2).collect(Collectors.toList());
+    when(this.chatRepository.findByChatOwner(any())).thenReturn(chats);
+    var workflowDTO = new ConsultantDeletionWorkflowDTO(new Consultant(), new ArrayList<>());
+    workflowDTO.getKeptChatIds().add(chats.get(0).getId());
+
+    this.deleteChatAction.execute(workflowDTO);
+
+    verify(participationHistory, never()).deleteSeries(chats.get(0));
+    verify(matrixSynapseService, never()).purgeRoom(chats.get(0).getMatrixRoomId());
+    verify(chatService, never()).deleteChatRecords(chats.get(0));
+    verify(chatService).deleteChatRecords(chats.get(1));
+  }
+
+  @Test
   public void execute_Should_returnEmptyListAndPerformDeletion_When_consultantIsChatOwner() {
     List<Chat> chats = new EasyRandom().objects(Chat.class, 5).collect(Collectors.toList());
     when(this.chatRepository.findByChatOwner(any())).thenReturn(chats);

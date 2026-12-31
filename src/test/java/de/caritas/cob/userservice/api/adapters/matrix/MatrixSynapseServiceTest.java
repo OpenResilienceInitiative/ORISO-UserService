@@ -506,11 +506,20 @@ class MatrixSynapseServiceTest {
             any(HttpEntity.class),
             eq(String.class)))
         .thenThrow(
+            HttpClientErrorException.create(
+                HttpStatus.NOT_FOUND,
+                "Not Found",
+                null,
+                "{\"errcode\":\"M_NOT_FOUND\"}".getBytes(java.nio.charset.StandardCharsets.UTF_8),
+                java.nio.charset.StandardCharsets.UTF_8))
+        .thenThrow(
             HttpClientErrorException.create(HttpStatus.NOT_FOUND, "Not Found", null, null, null))
         .thenThrow(new HttpServerErrorException(HttpStatus.SERVICE_UNAVAILABLE))
         .thenReturn(org.springframework.http.ResponseEntity.ok("{\"members\":[]}"));
 
     assertThat(matrixSynapseService().isRoomConfirmedGone(MATRIX_ROOM_ID)).isTrue();
+    // A 404 that does not come from Synapse confirms nothing.
+    assertThat(matrixSynapseService().isRoomConfirmedGone(MATRIX_ROOM_ID)).isFalse();
     assertThat(matrixSynapseService().isRoomConfirmedGone(MATRIX_ROOM_ID)).isFalse();
     assertThat(matrixSynapseService().isRoomConfirmedGone(MATRIX_ROOM_ID)).isFalse();
   }

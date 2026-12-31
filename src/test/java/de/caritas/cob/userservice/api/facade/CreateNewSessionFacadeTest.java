@@ -31,6 +31,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
+import org.mockito.invocation.InvocationOnMock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.data.auditing.AuditingHandler;
 import org.springframework.http.HttpStatus;
@@ -70,6 +71,12 @@ class CreateNewSessionFacadeTest {
     var dto = easyRandom.nextObject(ExtendedConsultingTypeResponseDTO.class);
     dto.setGroupChat(null);
     return dto;
+  }
+
+  /** As the real facade: what the caller hands over runs right before the session is stored. */
+  private static Long storedAs(Long sessionId, InvocationOnMock call) {
+    call.<Runnable>getArgument(4).run();
+    return sessionId;
   }
 
   @Test
@@ -118,7 +125,7 @@ class CreateNewSessionFacadeTest {
     when(consultingTypeManager.getConsultingTypeSettings(anyString())).thenReturn(extended);
     when(createSessionFacade.createUserSession(
             any(UserDTO.class), eq(user), eq(extended), anyList(), any()))
-        .thenReturn(42L);
+        .thenAnswer(call -> storedAs(42L, call));
 
     var result = createNewSessionFacade.initializeNewSession(userDto(null), user);
 
@@ -133,7 +140,7 @@ class CreateNewSessionFacadeTest {
     when(consultingTypeManager.getConsultingTypeSettings(anyString())).thenReturn(extended);
     when(createSessionFacade.createUserSession(
             any(UserDTO.class), eq(user), eq(extended), anyList(), any()))
-        .thenReturn(43L);
+        .thenAnswer(call -> storedAs(43L, call));
 
     var result = createNewSessionFacade.initializeNewSession(userDto(null), user);
 

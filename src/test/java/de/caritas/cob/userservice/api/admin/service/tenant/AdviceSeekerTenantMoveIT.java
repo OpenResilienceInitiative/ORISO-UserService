@@ -140,6 +140,8 @@ class AdviceSeekerTenantMoveIT {
     assertThat(sessions.findById(here).orElseThrow().getTenantId()).isEqualTo(DELETED);
     assertThat(isMarked(older)).isFalse();
     assertThat(isMarked(newest)).isFalse();
+    assertThat(sessions.findById(older).orElseThrow().getTenantId()).isEqualTo(OTHER);
+    assertThat(sessions.findById(newest).orElseThrow().getTenantId()).isEqualTo(NEWEST);
     verify(identity).updateTenant(anna, NEWEST);
     // Somebody else at the same Träger is not touched.
     assertThat(isMarked(bens)).isFalse();
@@ -243,6 +245,23 @@ class AdviceSeekerTenantMoveIT {
     order.verifyNoMoreInteractions();
   }
 
+  /** AgencyService answers 404, so nothing is known about the centre: not "nothing elsewhere". */
+  @Test
+  void aCentreAgencyServiceDoesNotReturnIsAFailure_notNothingElsewhere() {
+    var anna = adviceSeeker();
+    var here = session(anna, DELETED, LONG_AGO);
+    belongTo(anna, 990_721L);
+    when(agencies.getAgenciesWithoutCaching(List.of(990_721L))).thenReturn(List.of());
+
+    assertThatThrownBy(() -> move.moveAwayFrom(anna, DELETED))
+        .isInstanceOf(IllegalStateException.class);
+
+    assertThat(tenantOf(anna)).isEqualTo(DELETED);
+    assertThat(users.findById(anna).orElseThrow().getDeleteDate()).isNull();
+    assertThat(isMarked(here)).isFalse();
+    verify(identity, never()).updateTenant(anyString(), anyLong());
+  }
+
   @Test
   void aConversationWithoutATraegerCountsForTraegerOne() {
     var anna = adviceSeeker();
@@ -280,6 +299,39 @@ class AdviceSeekerTenantMoveIT {
     var order = inOrder(identity);
     order.verify(identity).updateTenant(anna, OTHER);
     order.verify(identity).updateTenant(anna, DELETED);
+  }
+
+  /** The identity provider has taken the new Träger over, then the database does not commit. */
+  @Test
+  void theIdentityProviderGoesBackWhenTheDatabaseDoesNotCommit() {
+    var anna = adviceSeeker();
+    var here = session(anna, DELETED, LONG_AGO);
+    session(anna, OTHER, LONG_AGO);
+    var tenantsAtTheIdentityProvider = new ArrayList<Long>();
+    doAnswer(
+            call -> {
+              tenantsAtTheIdentityProvider.add(call.getArgument(1));
+              if (tenantsAtTheIdentityProvider.size() == 1) {
+                TransactionSynchronizationManager.registerSynchronization(
+                    new TransactionSynchronization() {
+                      @Override
+                      public void beforeCommit(boolean readOnly) {
+                        throw new IllegalStateException("commit failed");
+                      }
+                    });
+              }
+              return null;
+            })
+        .when(identity)
+        .updateTenant(any(), any());
+
+    assertThatThrownBy(() -> move.moveAwayFrom(anna, DELETED))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessage("commit failed");
+
+    assertThat(tenantOf(anna)).isEqualTo(DELETED);
+    assertThat(isMarked(here)).isFalse();
+    assertThat(tenantsAtTheIdentityProvider).containsExactly(OTHER, DELETED);
   }
 
   /**

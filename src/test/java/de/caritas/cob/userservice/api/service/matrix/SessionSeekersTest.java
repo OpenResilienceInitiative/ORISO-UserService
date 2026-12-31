@@ -42,6 +42,16 @@ class SessionSeekersTest {
   }
 
   @Test
+  void theSeekerOfAnotherSessionIsNotAdmitted() {
+    seekerOf42();
+    when(conversation.getSessionId()).thenReturn(43L);
+    when(actor.getUserId()).thenReturn("asker");
+
+    assertThat(SessionSeekers.isSeekerOf(users, conversation, actor)).isFalse();
+    assertThat(SessionSeekers.withMatrixId(users, 43L, "@asker:test")).isEmpty();
+  }
+
+  @Test
   void aGroupChatHasNoSeeker() {
     assertThat(SessionSeekers.of(users, null)).isEmpty();
     verifyNoInteractions(users);

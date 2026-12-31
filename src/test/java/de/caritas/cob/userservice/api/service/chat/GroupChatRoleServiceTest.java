@@ -43,6 +43,7 @@ class GroupChatRoleServiceTest {
 
   @Mock private GroupModeratorPowerService moderatorPower;
 
+  @Mock private TechnicalSessionHome technicalSessionHome;
   @InjectMocks private GroupChatRoleService roleService;
 
   @Test

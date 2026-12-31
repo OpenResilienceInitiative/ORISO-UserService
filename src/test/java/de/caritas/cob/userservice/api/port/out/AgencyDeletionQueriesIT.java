@@ -201,6 +201,22 @@ class AgencyDeletionQueriesIT {
         .isEqualTo(2L);
   }
 
+  /** A row without a Träger is Träger 1's, also against the centre's Träger. */
+  @Test
+  void previewCounts_Should_countALegacyAccountForACentreOfTenantOne() {
+    var legacy = asker();
+    legacy.setTenantId(null);
+    session(legacy, AGENCY, SessionStatus.IN_PROGRESS, null).setTenantId(null);
+    var second = asker();
+    second.setTenantId(2L);
+    session(second, AGENCY, SessionStatus.IN_PROGRESS, null);
+    entityManager.flush();
+
+    assertThat(userRepository.countActiveAdviceSeekersOnlyInAgency(AGENCY, 1L, null)).isEqualTo(1L);
+    // Kept: the second Träger's account and the three of TENANT with a session here.
+    assertThat(sessionRepository.countSessionsOfKeptAdviceSeekers(AGENCY, 1L, null)).isEqualTo(4L);
+  }
+
   /** Its owner's Träger says nothing about whose a group chat is. */
   @Test
   void groupChatsAreFoundByTheirCentres_whateverTheTraegerOfTheOwner() {
@@ -209,7 +225,8 @@ class AgencyDeletionQueriesIT {
     var group = group(owner);
     entityManager.persist(new ChatAgency(group, AGENCY));
     entityManager.persist(new ChatAgency(group, OTHER_AGENCY));
-    group(owner);
+    var staysHere = group(owner);
+    entityManager.persist(new ChatAgency(staysHere, AGENCY));
     entityManager.flush();
 
     assertThat(chatRepository.findCentresWithGroupChats()).contains(AGENCY, OTHER_AGENCY);
@@ -217,7 +234,10 @@ class AgencyDeletionQueriesIT {
     chatAgencyRepository.removeCentre(group.getId(), AGENCY);
     entityManager.clear();
 
-    assertThat(chatRepository.findByAgencyIds(java.util.Set.of(AGENCY))).isEmpty();
+    // Only this group leaves the centre, not every group there.
+    assertThat(chatRepository.findByAgencyIds(java.util.Set.of(AGENCY)))
+        .extracting(Chat::getId)
+        .containsExactly(staysHere.getId());
     assertThat(chatRepository.findByAgencyIds(java.util.Set.of(OTHER_AGENCY)))
         .extracting(Chat::getId)
         .containsExactly(group.getId());

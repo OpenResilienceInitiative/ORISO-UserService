@@ -898,11 +898,34 @@ class CreateSessionFacadeTest {
     de.caritas.cob.userservice.api.tenant.TenantContext.setCurrentTenant(40L);
     try {
       createSessionWithRefusedVerification(agencies, TOPIC_ID_SERVED_BY_AGENCY);
+      assertEquals(40L, TenantContext.getCurrentTenant());
     } finally {
       de.caritas.cob.userservice.api.tenant.TenantContext.clear();
     }
 
     assertEquals(41L, storedIn.get());
+  }
+
+  @Test
+  void createUserSession_Should_RestoreTheTenant_When_TheFallbackCannotStore() {
+    var agencies = mock(de.caritas.cob.userservice.api.service.agency.AgencyService.class);
+    when(agencies.getAgencyWithoutCaching(AGENCY_ID)).thenReturn(partlyBlockedAgency());
+    when(servingTenants.getRestrictedTenantData(41L))
+        .thenReturn(
+            new de.caritas.cob.userservice.tenantservice.generated.web.model.RestrictedTenantDTO()
+                .subdomain("other"));
+    when(sessionService.initializeSession(any(), any(), any(Boolean.class), any()))
+        .thenThrow(new InternalServerErrorException(MESSAGE));
+
+    TenantContext.setCurrentTenant(40L);
+    try {
+      assertThrows(
+          InternalServerErrorException.class,
+          () -> createSessionWithRefusedVerification(agencies, TOPIC_ID_SERVED_BY_AGENCY));
+      assertEquals(40L, TenantContext.getCurrentTenant());
+    } finally {
+      TenantContext.clear();
+    }
   }
 
   private final TenantService servingTenants = mock(TenantService.class);

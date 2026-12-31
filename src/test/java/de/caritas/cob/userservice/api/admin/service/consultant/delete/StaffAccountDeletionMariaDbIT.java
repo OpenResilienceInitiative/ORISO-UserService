@@ -8,6 +8,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -18,8 +19,11 @@ import de.caritas.cob.userservice.api.actions.chat.MatrixChatShutdownService;
 import de.caritas.cob.userservice.api.adapters.matrix.MatrixIdentifierRedactor;
 import de.caritas.cob.userservice.api.adapters.matrix.MatrixSynapseService;
 import de.caritas.cob.userservice.api.admin.service.admin.AdminScope;
+import de.caritas.cob.userservice.api.admin.service.agency.CentreTenants;
+import de.caritas.cob.userservice.api.admin.service.asker.GroupChatSystemAccounts;
 import de.caritas.cob.userservice.api.admin.service.consultant.delete.StaffCircleService.CircleAction;
 import de.caritas.cob.userservice.api.admin.service.consultant.delete.StaffCircleService.CircleDecision;
+import de.caritas.cob.userservice.api.config.JpaAuditingConfiguration;
 import de.caritas.cob.userservice.api.exception.httpresponses.CustomValidationHttpStatusException;
 import de.caritas.cob.userservice.api.facade.SessionSupervisorFacade;
 import de.caritas.cob.userservice.api.helper.AuthenticatedUser;
@@ -30,6 +34,7 @@ import de.caritas.cob.userservice.api.model.CaseHandoverRequest.Direction;
 import de.caritas.cob.userservice.api.model.CaseHandoverRequest.Status;
 import de.caritas.cob.userservice.api.model.Chat;
 import de.caritas.cob.userservice.api.model.ChatAgency;
+import de.caritas.cob.userservice.api.model.ChatMatrixRoom;
 import de.caritas.cob.userservice.api.model.Consultant;
 import de.caritas.cob.userservice.api.model.ConsultantAgency;
 import de.caritas.cob.userservice.api.model.ConsultantStatus;
@@ -67,9 +72,14 @@ import de.caritas.cob.userservice.api.service.adminlogs.AdminLogPlaceNames;
 import de.caritas.cob.userservice.api.service.adminlogs.AdminLogReach;
 import de.caritas.cob.userservice.api.service.archive.PendingCircleDeletionService;
 import de.caritas.cob.userservice.api.service.chat.CircleTakeoverService;
+import de.caritas.cob.userservice.api.service.chat.GroupChatConsultantAccess;
 import de.caritas.cob.userservice.api.service.chat.GroupChatMatrixCleanupService;
+import de.caritas.cob.userservice.api.service.chat.GroupChatRoleService;
 import de.caritas.cob.userservice.api.service.chat.GroupCounsellingDpaPolicy;
+import de.caritas.cob.userservice.api.service.chat.InternalGroupChatRecipientScopeResolver;
+import de.caritas.cob.userservice.api.service.chat.MembersOnlyChatAccess;
 import de.caritas.cob.userservice.api.service.chat.MembersOnlyRevocation;
+import de.caritas.cob.userservice.api.service.chat.TechnicalSessionHome;
 import de.caritas.cob.userservice.api.service.deletionsettings.DeletionSettingKey;
 import de.caritas.cob.userservice.api.service.deletionsettings.DeletionSettingsService;
 import de.caritas.cob.userservice.api.service.deletionsettings.StaffCircleRule;
@@ -80,14 +90,17 @@ import de.caritas.cob.userservice.api.service.matrix.GroupModeratorPowerService;
 import de.caritas.cob.userservice.api.service.matrix.OrisoRoomRegistry;
 import de.caritas.cob.userservice.api.service.matrixgroup.ChatMatrixRoomHistory;
 import de.caritas.cob.userservice.api.service.matrixgroup.GroupMatrixLifecycleCleanup;
+import de.caritas.cob.userservice.api.service.notification.CircleTakeoverNotificationService;
 import de.caritas.cob.userservice.api.service.session.AgencySilentMembershipService;
 import de.caritas.cob.userservice.api.service.session.SessionOwnershipService;
 import de.caritas.cob.userservice.api.service.teamdiscussion.TeamDiscussionRoomCleanupService;
 import de.caritas.cob.userservice.api.tenant.TenantContext;
+import de.caritas.cob.userservice.api.workflow.delete.action.asker.DeleteMatrixAskerAction;
 import de.caritas.cob.userservice.api.workflow.delete.action.asker.DeleteSingleRoomAndSessionAction;
 import de.caritas.cob.userservice.api.workflow.delete.action.consultant.DeleteChatAction;
 import de.caritas.cob.userservice.api.workflow.delete.action.consultant.DeleteDatabaseConsultantAction;
 import de.caritas.cob.userservice.api.workflow.delete.action.consultant.DetachCaseHandoverRequestsFromConsultantAction;
+import de.caritas.cob.userservice.api.workflow.delete.model.AskerDeletionWorkflowDTO;
 import de.caritas.cob.userservice.api.workflow.delete.model.ConsultantDeletionWorkflowDTO;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionLifecycleState;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionWorkflowError;
@@ -113,6 +126,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BiConsumer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -121,6 +135,7 @@ import org.springframework.aop.framework.ProxyFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
 import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
+import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
@@ -140,11 +155,13 @@ import org.springframework.transaction.support.TransactionTemplate;
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
 @EnabledIfEnvironmentVariable(named = "LIQUIBASE_IT_DB_URL", matches = ".+")
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
+@Import(JpaAuditingConfiguration.class)
 class StaffAccountDeletionMariaDbIT {
 
   private static final LocalDateTime NOW = LocalDateTime.of(2026, 12, 23, 12, 0);
   private static final long AGENCY = 2974L;
   private static final long TENANT = 7L;
+  private static final long OTHER_TENANT = 8L;
   private static final String ASKER = "staff-2974-asker";
   private static final String A = "staff-2974-a";
   private static final String B = "staff-2974-b";
@@ -338,7 +355,8 @@ class StaffAccountDeletionMariaDbIT {
             accounts,
             mock(GroupCounsellingDpaPolicy.class),
             mock(ChatMatrixRoomHistory.class),
-            matrix);
+            matrix,
+            chatRooms);
     var revocation =
         new MembersOnlyRevocation(
             sessions,
@@ -351,7 +369,8 @@ class StaffAccountDeletionMariaDbIT {
             mock(MatrixChatShutdownService.class),
             mock(GroupModeratorPowerService.class),
             mock(CallIdentityErasure.class),
-            mock(TeamDiscussionRoomCleanupService.class));
+            mock(TeamDiscussionRoomCleanupService.class),
+            new TechnicalSessionHome(sessions, users, participants, chatRooms));
 
     transactions.executeWithoutResult(
         ignored -> {
@@ -374,6 +393,283 @@ class StaffAccountDeletionMariaDbIT {
         .containsExactlyInAnyOrder(
             tuple(B, ParticipantRole.OWNER), tuple(C, ParticipantRole.OWNER));
     verify(membership).removeParticipantFromRoom(any(Chat.class), any());
+  }
+
+  /**
+   * ORISO-Frontend#3066: a circle at a centre of another Träger goes to a counsellor there, its
+   * technical session moves along, and the leaving counsellor's row can then be deleted.
+   */
+  @Test
+  void aCircleAtAnotherTraegersCentreIsHandedOver_andTheAccountCanGo() {
+    long otherCentre = 2975L;
+    long otherTenant = 8L;
+    String room = "!group-2974:test";
+    String nextRoom = "!group-2974-next:test";
+    Long circleId = circle(A);
+    transactions.executeWithoutResult(
+        ignored -> {
+          var colleague = consultants.findById(C).orElseThrow();
+          colleague.setTenantId(otherTenant);
+          consultantAgencies.deleteAll(consultantAgencies.findByConsultantId(C));
+          consultantAgencies.save(
+              ConsultantAgency.builder()
+                  .consultant(consultants.save(colleague))
+                  .agencyId(otherCentre)
+                  .tenantId(otherTenant)
+                  .createDate(NOW)
+                  .updateDate(NOW)
+                  .build());
+          var circle = chats.findById(circleId).orElseThrow();
+          circle.setMatrixRoomId(room);
+          chats.save(circle);
+          chatAgencies.deleteAll(chatAgencies.findByChat_Id(circleId));
+          chatAgencies.save(new ChatAgency(circle, otherCentre));
+          // Only a member may get it; its current and its prepared next room are on record.
+          takesPart(circleId, C, ParticipantRole.PARTICIPANT);
+          chatRooms.save(new ChatMatrixRoom(room, circle, 0, TENANT));
+          chatRooms.save(new ChatMatrixRoom(nextRoom, circle, 1, TENANT));
+        });
+    var history = new ChatMatrixRoomHistory(chats, chatRooms);
+    Long technicalId = session(A, room);
+    String systemUser = "group-chat-system-" + TENANT;
+    jdbc.update(
+        "UPDATE session SET user_id = :system WHERE id = :id",
+        Map.of("system", systemUserRow(systemUser, TENANT), "id", technicalId));
+    var centreTenants = mock(CentreTenants.class);
+    when(centreTenants.of(any())).thenReturn(Map.of(otherCentre, otherTenant));
+    var membership = mock(GroupChatMembershipService.class);
+    when(membership.isMemberInRoom(anyString(), any())).thenReturn(Optional.of(false));
+    when(membership.ensureOwnerCanInvite(any(), any())).thenReturn(true);
+    var matrix = mock(MatrixSynapseService.class);
+    when(matrix.memberPowerLevel(any(), any())).thenReturn(Optional.of(100));
+    var accounts = mock(AgencySilentMembershipService.class);
+    when(accounts.ensureMatrixAccount(any())).thenReturn("@c:test");
+    var takeover =
+        new CircleTakeoverService(
+            chats,
+            consultants,
+            participants,
+            membership,
+            mock(GroupChatMatrixCleanupService.class),
+            accounts,
+            mock(GroupCounsellingDpaPolicy.class),
+            history,
+            matrix,
+            chatRooms);
+    var groups =
+        new GroupsAtOtherCentres(
+            chats,
+            chatAgencies,
+            consultantAgencies,
+            participants,
+            sessions,
+            users,
+            centreTenants,
+            deletionSettings,
+            takeover,
+            mock(CircleTakeoverNotificationService.class),
+            mock(GroupChatMatrixCleanupService.class),
+            new ConsultantPictureStore(consultants, null, null, entityManager, null),
+            transactionManager,
+            new GroupChatConsultantAccess(
+                participants,
+                mock(InternalGroupChatRecipientScopeResolver.class),
+                new MembersOnlyChatAccess(chats, participants)),
+            consultants);
+    var errors = new ArrayList<DeletionWorkflowError>();
+    // As in the nightly run: the account is marked already.
+    transactions.executeWithoutResult(ignored -> due(A, NOW.minusMinutes(1), null));
+
+    var kept =
+        groups.handOverOrKeep(
+            chats.findByChatOwnerId(A), consultants.findById(A).orElseThrow(), () -> true, errors);
+
+    try {
+      assertThat(errors).isEmpty();
+      assertThat(kept).isEmpty();
+      assertThat(ownerOf(circleId)).isEqualTo(C);
+      List<String> readable =
+          transactions.execute(ignored -> history.context(nextRoom).orElseThrow().roomIds());
+      assertThat(readable).contains(room, nextRoom);
+      assertThat(deleteAccountRow(A)).isEmpty();
+      assertThat(consultants.findById(A)).isEmpty();
+      assertThat(
+              jdbc.queryForMap(
+                  "SELECT consultant_id, tenant_id, user_id FROM session WHERE id = :id",
+                  Map.of("id", technicalId)))
+          .containsEntry("consultant_id", C)
+          .containsEntry("tenant_id", otherTenant)
+          .containsEntry("user_id", "group-chat-system-" + otherTenant);
+    } finally {
+      jdbc.update("DELETE FROM session WHERE id = :id", Map.of("id", technicalId));
+      jdbc.update(
+          "DELETE FROM user WHERE user_id IN (:ids)",
+          Map.of("ids", List.of(systemUser, "group-chat-system-" + otherTenant)));
+      sessionIds.remove(technicalId);
+    }
+  }
+
+  /** The team chat passes to the other Träger by a transfer of primary ownership. */
+  @Test
+  void aTransferToAnotherTraegerMovesTheTechnicalSession() {
+    onTeamChatOfOwnerAndColleagueElsewhere(
+        (chatId, technicalId) -> {
+          var roles =
+              new GroupChatRoleService(
+                  participants,
+                  chats,
+                  consultants,
+                  mock(GroupChatMembershipService.class),
+                  mock(MembersOnlyRevocation.class),
+                  mock(GroupChatMatrixCleanupService.class),
+                  entityManager,
+                  mock(GroupModeratorPowerService.class),
+                  new TechnicalSessionHome(sessions, users, participants, chatRooms));
+
+          transactions.executeWithoutResult(
+              ignored -> roles.transferPrimaryOwnership(chatId, A, C));
+
+          assertMovedToTheOtherTraeger(technicalId);
+        });
+  }
+
+  /** The owner leaves and the team chat passes to the only one left, of the other Träger. */
+  @Test
+  void passingATeamChatOnToAnotherTraegerMovesTheTechnicalSession() {
+    onTeamChatOfOwnerAndColleagueElsewhere(
+        (chatId, technicalId) -> {
+          var revocation =
+              new MembersOnlyRevocation(
+                  sessions,
+                  consultants,
+                  participants,
+                  supervisors,
+                  mock(GroupChatMembershipService.class),
+                  chats,
+                  chatRooms,
+                  mock(MatrixChatShutdownService.class),
+                  mock(GroupModeratorPowerService.class),
+                  mock(CallIdentityErasure.class),
+                  mock(TeamDiscussionRoomCleanupService.class),
+                  new TechnicalSessionHome(sessions, users, participants, chatRooms));
+
+          transactions.executeWithoutResult(
+              ignored -> revocation.revokeAllAccessOf(consultants.findById(A).orElseThrow()));
+
+          assertThat(ownerOf(chatId)).isEqualTo(C);
+          assertMovedToTheOtherTraeger(technicalId);
+        });
+  }
+
+  /** A row left behind before this fix: the chat changed Träger, its technical session did not. */
+  @Test
+  void deletingTheOldTechnicalUserKeepsTheRoomOfAChatSomeoneElseOwns() {
+    onTeamChatOfOwnerAndColleagueElsewhere(
+        (chatId, technicalId) -> {
+          transactions.executeWithoutResult(
+              ignored -> {
+                var chat = chats.findById(chatId).orElseThrow();
+                chat.setChatOwner(consultants.findById(C).orElseThrow());
+                chats.save(chat);
+              });
+          var matrix = mock(MatrixSynapseService.class);
+          var action =
+              new DeleteMatrixAskerAction(
+                  matrix,
+                  sessions,
+                  users,
+                  consultants,
+                  chats,
+                  chatRooms,
+                  new TechnicalSessionHome(sessions, users, participants, chatRooms));
+          var technicalUser =
+              users.findByUserIdAndDeleteDateIsNull("group-chat-system-" + TENANT).orElseThrow();
+
+          action.execute(new AskerDeletionWorkflowDTO(technicalUser, new ArrayList<>()));
+
+          verify(matrix, never()).purgeRoom(anyString());
+          assertMovedToTheOtherTraeger(technicalId);
+        });
+  }
+
+  /** A participation's chatId can name another chat's technical session (appointment rooms). */
+  @Test
+  void anotherChatsTechnicalSessionWithTheParticipationsNumberDoesNotMove() {
+    onTeamChatOfOwnerAndColleagueElsewhere(
+        (chatId, technicalId) -> {
+          jdbc.update(
+              "UPDATE session SET matrix_room_id = :room WHERE id = :id",
+              Map.of("room", "!other-chat-2974:test", "id", technicalId));
+          var home = new TechnicalSessionHome(sessions, users, participants, chatRooms);
+
+          transactions.executeWithoutResult(
+              ignored -> {
+                var chat = chats.findById(chatId).orElseThrow();
+                chat.setChatOwner(consultants.findById(C).orElseThrow());
+                home.followOwner(chat);
+              });
+
+          assertThat(
+                  jdbc.queryForMap(
+                      "SELECT tenant_id, user_id FROM session WHERE id = :id",
+                      Map.of("id", technicalId)))
+              .containsEntry("tenant_id", TENANT)
+              .containsEntry("user_id", "group-chat-system-" + TENANT);
+        });
+  }
+
+  private void onTeamChatOfOwnerAndColleagueElsewhere(BiConsumer<Long, Long> test) {
+    String room = "!team-2974:test";
+    Long chatId = circle(A);
+    Long technicalId = session(A, room);
+    String systemUser = systemUserRow("group-chat-system-" + TENANT, TENANT);
+    jdbc.update(
+        "UPDATE session SET user_id = :system WHERE id = :id",
+        Map.of("system", systemUser, "id", technicalId));
+    transactions.executeWithoutResult(
+        ignored -> {
+          var colleague = consultants.findById(C).orElseThrow();
+          colleague.setTenantId(OTHER_TENANT);
+          consultants.save(colleague);
+          var chat = chats.findById(chatId).orElseThrow();
+          chat.setConversationType(ConversationType.INTERNAL_GROUP);
+          chat.setMembersOnly(true);
+          chat.setMatrixRoomId(room);
+          chats.save(chat);
+          for (var member : List.of(A, C)) {
+            participants.save(
+                GroupChatParticipant.builder()
+                    .chatId(technicalId)
+                    .seriesId(chatId)
+                    .consultantId(member)
+                    .role(A.equals(member) ? ParticipantRole.OWNER : ParticipantRole.PARTICIPANT)
+                    .build());
+          }
+        });
+    try {
+      test.accept(chatId, technicalId);
+    } finally {
+      jdbc.update("DELETE FROM session WHERE id = :id", Map.of("id", technicalId));
+      jdbc.update(
+          "DELETE FROM user WHERE user_id IN (:ids)",
+          Map.of("ids", List.of(systemUser, "group-chat-system-" + OTHER_TENANT)));
+      sessionIds.remove(technicalId);
+    }
+  }
+
+  private void assertMovedToTheOtherTraeger(Long technicalId) {
+    assertThat(
+            jdbc.queryForMap(
+                "SELECT consultant_id, tenant_id, user_id FROM session WHERE id = :id",
+                Map.of("id", technicalId)))
+        .containsEntry("consultant_id", C)
+        .containsEntry("tenant_id", OTHER_TENANT)
+        .containsEntry("user_id", "group-chat-system-" + OTHER_TENANT);
+  }
+
+  private String systemUserRow(String userId, long tenant) {
+    return transactions.execute(
+        ignored -> GroupChatSystemAccounts.resolveOrCreate(users, tenant).getUserId());
   }
 
   private void takesPart(Long chatId, String consultantId, ParticipantRole role) {

@@ -482,7 +482,7 @@ public class StaffCircleService {
     return chats.stream().map(Chat::getId).toList();
   }
 
-  private static boolean isActive(Consultant candidate) {
+  static boolean isActive(Consultant candidate) {
     return candidate.getDeleteDate() == null
         && !candidate.isManagedPaused()
         && candidate.getStatus() != ConsultantStatus.IN_DELETION

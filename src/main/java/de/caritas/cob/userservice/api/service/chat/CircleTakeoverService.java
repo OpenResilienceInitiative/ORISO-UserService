@@ -10,6 +10,7 @@ import de.caritas.cob.userservice.api.model.Chat;
 import de.caritas.cob.userservice.api.model.Consultant;
 import de.caritas.cob.userservice.api.model.GroupChatParticipant;
 import de.caritas.cob.userservice.api.model.GroupChatParticipant.ParticipantRole;
+import de.caritas.cob.userservice.api.port.out.ChatMatrixRoomRepository;
 import de.caritas.cob.userservice.api.port.out.ChatRepository;
 import de.caritas.cob.userservice.api.port.out.ConsultantRepository;
 import de.caritas.cob.userservice.api.port.out.GroupChatParticipantRepository;
@@ -19,6 +20,7 @@ import de.caritas.cob.userservice.api.service.matrixgroup.ChatMatrixRoomHistory;
 import de.caritas.cob.userservice.api.service.session.AgencySilentMembershipService;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -55,6 +57,7 @@ public class CircleTakeoverService {
   private final GroupCounsellingDpaPolicy groupCounsellingDpaPolicy;
   private final ChatMatrixRoomHistory roomHistory;
   private final MatrixSynapseService matrixSynapseService;
+  private final ChatMatrixRoomRepository roomRecords;
 
   /**
    * @return the circle with its new owner
@@ -68,6 +71,12 @@ public class CircleTakeoverService {
     var matrixUserId = consultantMembership.ensureMatrixAccount(newOwner);
     if (isBlank(matrixUserId)) {
       throw failed();
+    }
+    // A chat at another Träger's centre is that Träger's once handed over, and so is its AVV.
+    if (!Objects.equals(leaving.getTenantId(), newOwner.getTenantId())) {
+      circle.setChatOwner(newOwner);
+      // ChatMatrixRoomHistory refuses a circle whose rooms are recorded for another Träger.
+      moveRoomHistory(circle, newOwner.getTenantId());
     }
     if (participationOf(roster, newOwner).isEmpty()) {
       groupCounsellingDpaPolicy.requireAuthorizedEnrolments(circle, List.of(matrixUserId));
@@ -89,6 +98,13 @@ public class CircleTakeoverService {
       leaveAfterCommit(rooms, leaving.getMatrixUserId());
     }
     return circle;
+  }
+
+  private void moveRoomHistory(Chat circle, Long tenantId) {
+    for (var room : roomRecords.findBySeries_IdOrderByOccurrenceIndexAsc(circle.getId())) {
+      room.moveToTenant(tenantId);
+      roomRecords.save(room);
+    }
   }
 
   /** The room of the current date and, when it is already prepared, the one of the next. */

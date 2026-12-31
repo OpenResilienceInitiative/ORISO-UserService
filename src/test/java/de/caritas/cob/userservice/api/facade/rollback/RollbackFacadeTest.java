@@ -3,6 +3,7 @@ package de.caritas.cob.userservice.api.facade.rollback;
 import static de.caritas.cob.userservice.api.testHelper.TestConstants.USER_ID;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 import de.caritas.cob.userservice.api.model.Consultant;
 import de.caritas.cob.userservice.api.model.Session;
@@ -30,6 +31,26 @@ public class RollbackFacadeTest {
   @Mock private UserService userService;
 
   @Mock DeleteUserAccountService deleteUserAccountService;
+  @Mock private de.caritas.cob.userservice.api.port.out.UserChatRepository userChatRepository;
+
+  /** A registration that joined a group-chat centre fails: nothing may keep the user row. */
+  @Test
+  public void rollBackUserAccount_Should_removeTheMembershipsBeforeTheUserRow() {
+    var user = new User();
+    user.setUserId(USER_ID);
+    var membership = new UserAgency(user, 7L);
+    var groupMembership = new de.caritas.cob.userservice.api.model.UserChat();
+    when(userAgencyService.getUserAgenciesByUser(user)).thenReturn(java.util.List.of(membership));
+    when(userChatRepository.findByUser(user)).thenReturn(java.util.List.of(groupMembership));
+
+    rollbackFacade.rollBackUserAccount(
+        RollbackUserAccountInformation.builder().user(user).rollBackUserAccount(true).build());
+
+    var order = org.mockito.Mockito.inOrder(userAgencyService, userChatRepository, userService);
+    order.verify(userAgencyService).deleteUserAgency(membership);
+    order.verify(userChatRepository).deleteAll(java.util.List.of(groupMembership));
+    order.verify(userService).deleteUser(user);
+  }
 
   @Test
   public void rollbackConsultantAccount_Should_Call_DeleteUserAccountService() {

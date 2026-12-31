@@ -117,12 +117,41 @@ class UserSupportControllerDelegateTest {
     de.caritas.cob.userservice.api.tenant.TenantContext.setCurrentTenant(7L);
     try {
       delegate.sendReassignmentNotification(notification);
+      assertThat(de.caritas.cob.userservice.api.tenant.TenantContext.getCurrentTenant())
+          .isEqualTo(7L);
     } finally {
       de.caritas.cob.userservice.api.tenant.TenantContext.clear();
     }
 
     verify(emailNotificationFacade).sendReassignConfirmationNotification(any(), used.capture());
     assertThat(used.getValue().getTenantId()).isEqualTo(8L);
+  }
+
+  @Test
+  void sendReassignmentNotificationShouldRestoreTheTenantWhenTheDispatchThrows() {
+    var session = new de.caritas.cob.userservice.api.model.Session();
+    session.setTenantId(8L);
+    org.mockito.Mockito.when(sessionService.getSessionByMatrixRoomId(MATRIX_ROOM_ID))
+        .thenReturn(session);
+    org.mockito.Mockito.when(tenantService.getRestrictedTenantData(8L))
+        .thenReturn(
+            new de.caritas.cob.userservice.tenantservice.generated.web.model.RestrictedTenantDTO()
+                .subdomain("other"));
+    org.mockito.Mockito.doThrow(new IllegalStateException("mail"))
+        .when(emailNotificationFacade)
+        .sendReassignRequestNotification(any(), any(TenantData.class));
+    var notification = new ReassignmentNotificationDTO(MATRIX_ROOM_ID, CONSULTANT_UUID);
+
+    de.caritas.cob.userservice.api.tenant.TenantContext.setCurrentTenant(7L);
+    try {
+      org.assertj.core.api.Assertions.assertThatThrownBy(
+              () -> delegate.sendReassignmentNotification(notification))
+          .isInstanceOf(IllegalStateException.class);
+      assertThat(de.caritas.cob.userservice.api.tenant.TenantContext.getCurrentTenant())
+          .isEqualTo(7L);
+    } finally {
+      de.caritas.cob.userservice.api.tenant.TenantContext.clear();
+    }
   }
 
   @Test

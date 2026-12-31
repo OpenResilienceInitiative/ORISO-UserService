@@ -32,6 +32,7 @@ import de.caritas.cob.userservice.api.workflow.delete.action.consultant.DeleteDa
 import de.caritas.cob.userservice.api.workflow.delete.action.consultant.DeleteKeycloakConsultantAction;
 import de.caritas.cob.userservice.api.workflow.delete.action.consultant.DeleteMatrixConsultantAction;
 import de.caritas.cob.userservice.api.workflow.delete.action.consultant.DetachCaseHandoverRequestsFromConsultantAction;
+import de.caritas.cob.userservice.api.workflow.delete.action.consultant.HandOverGroupsAtOtherCentresAction;
 import de.caritas.cob.userservice.api.workflow.delete.action.consultant.LeaveSupervisionRoomsAction;
 import de.caritas.cob.userservice.api.workflow.delete.action.consultant.PublishConsultantDeletedEventAction;
 import de.caritas.cob.userservice.api.workflow.delete.model.AskerDeletionWorkflowDTO;
@@ -287,6 +288,8 @@ public class DeleteUserAccountService {
     return this.actionsRegistry
         .buildContainerForType(ConsultantDeletionWorkflowDTO.class)
         .addActionToExecute(DeleteKeycloakConsultantAction.class)
+        // Before the Matrix account: that step purges the rooms of the sessions still held.
+        .addActionToExecute(HandOverGroupsAtOtherCentresAction.class)
         .addActionToExecute(DeleteMatrixConsultantAction.class)
         .addActionToExecute(DeleteDatabaseConsultantAgencyAction.class)
         .addActionToExecute(DeleteChatAction.class)

@@ -80,7 +80,7 @@ class TenantDeletionCascadeServiceTest {
             adminScope);
     lenient()
         .when(groupChatDeleter.findChatsOfTenant(TENANT_ID))
-        .thenReturn(new AgencyGroupChatDeleter.TenantChats(List.of(), Set.of()));
+        .thenReturn(new AgencyGroupChatDeleter.TenantChats(List.of(), Set.of(), Set.of()));
     lenient().when(adminScope.current()).thenReturn(new AdminScope.Platform());
   }
 
@@ -230,7 +230,8 @@ class TenantDeletionCascadeServiceTest {
     var kept = groupChat(31L, 7L);
     var other = groupChat(32L, 8L);
     when(groupChatDeleter.findChatsOfTenant(TENANT_ID))
-        .thenReturn(new AgencyGroupChatDeleter.TenantChats(List.of(kept, other), Set.of(7L, 8L)));
+        .thenReturn(
+            new AgencyGroupChatDeleter.TenantChats(List.of(kept, other), Set.of(7L, 8L), Set.of()));
     when(groupChatDeleter.deleteChat(eq(kept), any()))
         .thenThrow(new IllegalStateException("Synapse down"));
 
@@ -254,11 +255,26 @@ class TenantDeletionCascadeServiceTest {
         .markAgencyForDeletion(7L);
     var kept = groupChat(31L, 7L);
     when(groupChatDeleter.findChatsOfTenant(TENANT_ID))
-        .thenReturn(new AgencyGroupChatDeleter.TenantChats(List.of(kept), Set.of(7L)));
+        .thenReturn(new AgencyGroupChatDeleter.TenantChats(List.of(kept), Set.of(7L), Set.of()));
     when(groupChatDeleter.deleteChat(eq(kept), any()))
         .thenThrow(new IllegalStateException("Synapse down"));
 
     assertThat(service.cascade(TENANT_ID).getFailures()).hasSize(1);
+  }
+
+  @Test
+  void cascade_Should_reportAGroupChatWhoseCentreNobodyKnows() {
+    when(inviteRevocation.revokeForTenant(TENANT_ID)).thenReturn(new Revoked(0, 0));
+    when(agencyAdminService.findActiveAgencyIdsOfTenant(TENANT_ID)).thenReturn(List.of());
+    when(groupChatDeleter.findChatsOfTenant(TENANT_ID))
+        .thenReturn(new AgencyGroupChatDeleter.TenantChats(List.of(), Set.of(), Set.of(7L)));
+
+    var result = service.cascade(TENANT_ID);
+
+    assertThat(result.getComplete()).isFalse();
+    assertThat(result.getFailures())
+        .extracting("kind", "id")
+        .containsExactly(org.assertj.core.groups.Tuple.tuple(KindEnum.AGENCY, "7"));
   }
 
   private static Chat groupChat(Long id, Long agencyId) {
