@@ -9,6 +9,7 @@ import de.caritas.cob.userservice.api.port.out.SessionRoomGateway;
 import de.caritas.cob.userservice.api.service.consultant.ConsultantChatIdentityService;
 import de.caritas.cob.userservice.api.service.session.AgencySilentMembershipService.DepartmentFanOut;
 import java.time.Duration;
+import java.util.Optional;
 import java.util.Set;
 import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
@@ -99,6 +100,10 @@ public class DirectSessionMatrixRoomService {
       }
 
       session.setMatrixRoomId(roomId);
+      if (holdsDepartment(session)) {
+        // #1850: due with the room id, so a failed roster check below is repeated by the sweep.
+        revocations.markDirectRoomFanOutUnreconciled(session);
+      }
       sessionService.saveSession(session);
 
       var consultantToken = sessionRoomGateway.loginAsUser(consultant.getMatrixUserId());
@@ -109,8 +114,9 @@ public class DirectSessionMatrixRoomService {
 
       // Department first, as in the holding room (ADR-002 §1): the advice seeker's client must
       // never see a membership list without the department before its first message.
-      var departmentFanOut = joinDepartment(session, roomId, consultant, consultantToken);
-      reconcileRosterDepartures(session, departmentFanOut);
+      var joined = joinDepartment(session, roomId, consultant, consultantToken);
+      var departmentFanOut = joined.orElse(DepartmentFanOut.NONE);
+      reconcileRosterDepartures(session, departmentFanOut, joined.isPresent());
       // Store the deferred joins now, before the advice seeker's invite, so a restart during the
       // remaining Matrix calls does not lose them. Inside a surrounding transaction (an
       // appointment conversation) they follow its commit instead; see enqueueDeferredDepartment.
@@ -195,14 +201,15 @@ public class DirectSessionMatrixRoomService {
   /**
    * Joins the agency's other counsellors without waiting on Synapse; the rest is returned as
    * deferred for the background backfill. Best effort: a failure here leaves a 1:1 room, as before
-   * FE#2710, and never costs the advice seeker their conversation.
+   * FE#2710, and never costs the advice seeker their conversation. Empty when the fan-out failed,
+   * so its outcome is unknown: it may have sent joins before it failed.
    */
-  private DepartmentFanOut joinDepartment(
+  private Optional<DepartmentFanOut> joinDepartment(
       Session session, String roomId, Consultant owner, String ownerToken) {
     // Only a case that is read-only for colleagues gets them as silent members. A direct session
     // created before FE#2710 that is only now given its room stays a 1:1 room, as it was.
-    if (session.getAgencyId() == null || session.getTeamReadOnlySince() == null) {
-      return DepartmentFanOut.NONE;
+    if (!holdsDepartment(session)) {
+      return Optional.of(DepartmentFanOut.NONE);
     }
     try {
       var fanOut =
@@ -213,7 +220,7 @@ public class DirectSessionMatrixRoomService {
               AgencyPreAssignmentRoomService.DEPARTMENT_IN_REQUEST_BUDGET,
               Set.of(owner.getId()));
       if (fanOut == null) {
-        return DepartmentFanOut.NONE;
+        return Optional.of(DepartmentFanOut.NONE);
       }
       if (fanOut.retryAfterMs() > 0) {
         rateLimitPause.pause(
@@ -221,34 +228,60 @@ public class DirectSessionMatrixRoomService {
                 fanOut.retryAfterMs(),
                 AgencyPreAssignmentRoomService.MAX_WAIT_BEFORE_ASKER_INVITE_MS));
       }
-      return fanOut;
+      return Optional.of(fanOut);
     } catch (RuntimeException ex) {
       log.error(
           "Department membership failed, continuing with a direct room ({})",
           ex.getClass().getSimpleName());
-      return DepartmentFanOut.NONE;
+      return Optional.empty();
     }
+  }
+
+  private static boolean holdsDepartment(Session session) {
+    return session.getAgencyId() != null && session.getTeamReadOnlySince() != null;
   }
 
   /**
    * The holding room reconciles its fan-out in its publication transaction; a direct room has none.
    * A counsellor removed from the agency while this request joined them would otherwise keep
    * reading the case, so the contacts are checked against the roster once the room id is committed.
-   * Best effort: a failure never costs the advice seeker their room.
+   * Best effort: a failure never costs the advice seeker their room. The check stays due on the
+   * session until it has run, so {@link AgencyEnquiryRevocations#retryDue} repeats a failed one
+   * from the room's members (#1850). This request's fan-out stays pending until its own check has
+   * passed, so the sweep never completes the check from a roster read before these joins.
+   *
+   * @param completed false when the fan-out failed and may have sent joins before it did
    */
-  private void reconcileRosterDepartures(Session session, DepartmentFanOut fanOut) {
-    if (fanOut.contacts().isEmpty()) {
+  private void reconcileRosterDepartures(
+      Session session, DepartmentFanOut fanOut, boolean completed) {
+    Runnable reconcile;
+    if (!fanOut.contacts().isEmpty()) {
+      reconcile =
+          () -> {
+            try {
+              revocations.stageAfterDirectRoomFanOut(session, fanOut.contacts());
+            } catch (RuntimeException ex) {
+              // The fan-out stays pending, so the sweep keeps the check due until it has read the
+              // room after these joins; restoring the marker makes that check come soon. The
+              // restore is only a speed-up, so its own failure never reaches the advice seeker.
+              try {
+                revocations.restoreDirectRoomFanOutCheck(session);
+              } catch (RuntimeException restoreFailure) {
+                log.warn(
+                    "Direct-session roster check could not be made due early ({})",
+                    restoreFailure.getClass().getSimpleName());
+              }
+              log.error(
+                  "Direct-session roster reconciliation failed ({})",
+                  ex.getClass().getSimpleName());
+            }
+          };
+    } else if (completed && holdsDepartment(session)) {
+      // #1850: no counsellor was contacted, so no join of this request can arrive later.
+      reconcile = () -> revocations.endDirectRoomFanOutRequest(session);
+    } else {
       return;
     }
-    Runnable reconcile =
-        () -> {
-          try {
-            revocations.stageAfterDirectRoomFanOut(session, fanOut.contacts());
-          } catch (RuntimeException ex) {
-            log.error(
-                "Direct-session roster reconciliation failed ({})", ex.getClass().getSimpleName());
-          }
-        };
     if (!TransactionSynchronizationManager.isSynchronizationActive()) {
       reconcile.run();
       return;

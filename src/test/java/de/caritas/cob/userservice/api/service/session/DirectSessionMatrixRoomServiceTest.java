@@ -507,6 +507,37 @@ class DirectSessionMatrixRoomServiceTest {
     verify(revocations).stageAfterDirectRoomFanOut(session, contacts);
   }
 
+  /**
+   * #1850: the roster check is made due in the same save as the room id. If the check after the
+   * fan-out fails, the committed marker lets the revocation sweep repeat it.
+   */
+  @Test
+  void theRosterCheckOfTheFanOutIsMadeDueWithTheRoomId() throws Exception {
+    when(agencySilentMembershipService.joinAgencyConsultantsWithoutWaiting(
+            any(), any(), any(), any(), any()))
+        .thenReturn(fanOut(1, java.util.List.of(), 0));
+
+    service.provisionRoomForDirectSession(session, consultant);
+
+    var order =
+        org.mockito.Mockito.inOrder(revocations, sessionService, agencySilentMembershipService);
+    order.verify(revocations).markDirectRoomFanOutUnreconciled(session);
+    order.verify(sessionService).saveSession(session);
+    order
+        .verify(agencySilentMembershipService)
+        .joinAgencyConsultantsWithoutWaiting(any(), any(), any(), any(), any());
+  }
+
+  @Test
+  void aRoomWithoutDepartmentNeedsNoRosterCheck() throws Exception {
+    session.setTeamReadOnlySince(null);
+
+    service.provisionRoomForDirectSession(session, consultant);
+
+    verify(revocations, never()).markDirectRoomFanOutUnreconciled(any());
+    verify(sessionService).saveSession(session);
+  }
+
   @Test
   void aFailingRosterReconciliationNeverCostsTheAdviceSeekerTheirRoom() throws Exception {
     var contacts =
@@ -525,6 +556,123 @@ class DirectSessionMatrixRoomServiceTest {
 
     verify(sessionRoomGateway).inviteUser(ROOM_ID, USER_MXID, "con-tok");
     verify(sessionRoomGateway).joinRoom(ROOM_ID, "user-tok");
+    // #1850 review C: the sweep may have cleared the marker meanwhile; the check is due again.
+    verify(revocations).restoreDirectRoomFanOutCheck(session);
+  }
+
+  /**
+   * #1850 review (CodeRabbit): the check must stay durable without the restore write. A failed
+   * in-request check whose restore fails too never ends the request's pending fan-out, so the sweep
+   * keeps the check due until a roster read after every join of this request.
+   */
+  @Test
+  void aFailedRosterCheckWithAFailedRestoreLeavesTheRoomCheckable() throws Exception {
+    var contacts =
+        java.util.List.of(
+            new AgencySilentMembershipService.InitialRoomContact("con-2", "@con-2:oriso"));
+    when(agencySilentMembershipService.joinAgencyConsultantsWithoutWaiting(
+            any(), any(), any(), any(), any()))
+        .thenReturn(
+            new AgencySilentMembershipService.DepartmentFanOut(
+                1, java.util.List.of(), 0, contacts));
+    org.mockito.Mockito.doThrow(new IllegalStateException("lock timeout"))
+        .when(revocations)
+        .stageAfterDirectRoomFanOut(any(), any());
+    org.mockito.Mockito.doThrow(new IllegalStateException("database unavailable"))
+        .when(revocations)
+        .restoreDirectRoomFanOutCheck(session);
+
+    service.provisionRoomForDirectSession(session, consultant);
+
+    var order = org.mockito.Mockito.inOrder(revocations, sessionService);
+    order.verify(revocations).markDirectRoomFanOutUnreconciled(session);
+    order.verify(sessionService).saveSession(session);
+    order.verify(revocations).restoreDirectRoomFanOutCheck(session);
+    verify(revocations, never()).endDirectRoomFanOutRequest(any());
+    verify(sessionRoomGateway).inviteUser(ROOM_ID, USER_MXID, "con-tok");
+  }
+
+  /**
+   * #1850: a fan-out that contacted no counsellor (an agency of one) cannot join anyone later, so
+   * the request ends its pending fan-out and the sweep may complete the check at once.
+   */
+  @Test
+  void aFanOutThatContactedNoOneEndsTheRequestsPendingFanOut() throws Exception {
+    when(agencySilentMembershipService.joinAgencyConsultantsWithoutWaiting(
+            any(), any(), any(), any(), any()))
+        .thenReturn(AgencySilentMembershipService.DepartmentFanOut.NONE);
+
+    service.provisionRoomForDirectSession(session, consultant);
+
+    verify(revocations).endDirectRoomFanOutRequest(session);
+    verify(revocations, never()).stageAfterDirectRoomFanOut(any(), any());
+  }
+
+  /** Inside a transaction the pending fan-out ends after its commit, like the roster check. */
+  @Test
+  void insideATransactionThePendingFanOutEndsAfterItsCommit() throws Exception {
+    when(agencySilentMembershipService.joinAgencyConsultantsWithoutWaiting(
+            any(), any(), any(), any(), any()))
+        .thenReturn(AgencySilentMembershipService.DepartmentFanOut.NONE);
+
+    org.springframework.transaction.support.TransactionSynchronizationManager.initSynchronization();
+    try {
+      service.provisionRoomForDirectSession(session, consultant);
+
+      verify(revocations, never()).endDirectRoomFanOutRequest(any());
+
+      org.springframework.transaction.support.TransactionSynchronizationManager
+          .getSynchronizations()
+          .forEach(org.springframework.transaction.support.TransactionSynchronization::afterCommit);
+    } finally {
+      org.springframework.transaction.support.TransactionSynchronizationManager
+          .clearSynchronization();
+    }
+
+    verify(revocations).endDirectRoomFanOutRequest(session);
+  }
+
+  /**
+   * A fan-out that failed may have sent joins before it failed. Its request leaves the fan-out
+   * pending, so the sweep waits for the window to run out before it completes the check.
+   */
+  @Test
+  void aFailedDepartmentFanOutLeavesTheRequestsFanOutPending() throws Exception {
+    when(agencySilentMembershipService.joinAgencyConsultantsWithoutWaiting(
+            any(), any(), any(), any(), any()))
+        .thenThrow(new IllegalStateException("roster lookup failed"));
+
+    service.provisionRoomForDirectSession(session, consultant);
+
+    verify(revocations).markDirectRoomFanOutUnreconciled(session);
+    verify(revocations, never()).endDirectRoomFanOutRequest(any());
+  }
+
+  @Test
+  void aRoomWithoutDepartmentHasNoFanOutToEnd() throws Exception {
+    session.setTeamReadOnlySince(null);
+
+    service.provisionRoomForDirectSession(session, consultant);
+
+    verify(revocations, never()).endDirectRoomFanOutRequest(any());
+  }
+
+  @Test
+  void aSuccessfulRosterReconciliationLeavesTheMarkerToTheCheck() throws Exception {
+    when(agencySilentMembershipService.joinAgencyConsultantsWithoutWaiting(
+            any(), any(), any(), any(), any()))
+        .thenReturn(
+            new AgencySilentMembershipService.DepartmentFanOut(
+                1,
+                java.util.List.of(),
+                0,
+                java.util.List.of(
+                    new AgencySilentMembershipService.InitialRoomContact(
+                        "con-2", "@con-2:oriso"))));
+
+    service.provisionRoomForDirectSession(session, consultant);
+
+    verify(revocations, never()).restoreDirectRoomFanOutCheck(any());
   }
 
   @Test
