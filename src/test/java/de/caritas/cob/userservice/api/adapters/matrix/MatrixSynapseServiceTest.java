@@ -22,6 +22,7 @@ import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
@@ -432,6 +433,70 @@ class MatrixSynapseServiceTest {
         .isEqualTo(MatrixSynapseService.RoomPurgeOutcome.FAILED);
   }
 
+  private static final URI ROOM_DELETE_STATUS_URI =
+      URI.create(
+          "https://matrix.example.com/_synapse/admin/v2/rooms/%21room%3Amatrix.example.com/delete_status");
+
+  /**
+   * #1117: the v2 room delete only queues the purge. Its status tells when the room is really gone;
+   * a finished task wins over a later one still running. Current Synapse (task scheduler) reports
+   * scheduled/active, older releases shutting_down/purging.
+   */
+  @Test
+  void roomDeletionStatusShouldTellRunningCompleteAndFailed() {
+    stubAdminLogin();
+    when(restTemplate.exchange(
+            eq(ROOM_DELETE_STATUS_URI), eq(HttpMethod.GET), any(HttpEntity.class), eq(Map.class)))
+        .thenReturn(ResponseEntity.ok(Map.of("results", List.of(Map.of("status", "scheduled")))))
+        .thenReturn(ResponseEntity.ok(Map.of("results", List.of(Map.of("status", "active")))))
+        .thenReturn(ResponseEntity.ok(Map.of("results", List.of(Map.of("status", "purging")))))
+        .thenReturn(
+            ResponseEntity.ok(Map.of("results", List.of(Map.of("status", "shutting_down")))))
+        .thenReturn(
+            ResponseEntity.ok(
+                Map.of(
+                    "results", List.of(Map.of("status", "purging"), Map.of("status", "complete")))))
+        .thenReturn(ResponseEntity.ok(Map.of("results", List.of(Map.of("status", "failed")))));
+    var service = matrixSynapseService();
+
+    assertThat(service.roomDeletionStatus(MATRIX_ROOM_ID))
+        .isEqualTo(MatrixSynapseService.RoomDeletionStatus.RUNNING);
+    assertThat(service.roomDeletionStatus(MATRIX_ROOM_ID))
+        .isEqualTo(MatrixSynapseService.RoomDeletionStatus.RUNNING);
+    assertThat(service.roomDeletionStatus(MATRIX_ROOM_ID))
+        .isEqualTo(MatrixSynapseService.RoomDeletionStatus.RUNNING);
+    assertThat(service.roomDeletionStatus(MATRIX_ROOM_ID))
+        .isEqualTo(MatrixSynapseService.RoomDeletionStatus.RUNNING);
+    assertThat(service.roomDeletionStatus(MATRIX_ROOM_ID))
+        .isEqualTo(MatrixSynapseService.RoomDeletionStatus.COMPLETE);
+    assertThat(service.roomDeletionStatus(MATRIX_ROOM_ID))
+        .isEqualTo(MatrixSynapseService.RoomDeletionStatus.FAILED);
+  }
+
+  /** Synapse answers 404 when it holds no delete task for the room (none, or forgotten). */
+  @Test
+  void roomDeletionStatusShouldReportNoTaskOnNotFound() {
+    stubAdminLogin();
+    when(restTemplate.exchange(
+            eq(ROOM_DELETE_STATUS_URI), eq(HttpMethod.GET), any(HttpEntity.class), eq(Map.class)))
+        .thenThrow(
+            HttpClientErrorException.create(HttpStatus.NOT_FOUND, "Not Found", null, null, null));
+
+    assertThat(matrixSynapseService().roomDeletionStatus(MATRIX_ROOM_ID))
+        .isEqualTo(MatrixSynapseService.RoomDeletionStatus.NO_TASK);
+  }
+
+  @Test
+  void roomDeletionStatusShouldReportUnknownWhenSynapseCannotBeRead() {
+    stubAdminLogin();
+    when(restTemplate.exchange(
+            eq(ROOM_DELETE_STATUS_URI), eq(HttpMethod.GET), any(HttpEntity.class), eq(Map.class)))
+        .thenThrow(new HttpServerErrorException(HttpStatus.SERVICE_UNAVAILABLE));
+
+    assertThat(matrixSynapseService().roomDeletionStatus(MATRIX_ROOM_ID))
+        .isEqualTo(MatrixSynapseService.RoomDeletionStatus.UNKNOWN);
+  }
+
   @Test
   void isRoomConfirmedGoneShouldBeTrueOnlyWhenSynapseReturnsNotFound() {
     stubAdminLogin();
@@ -443,11 +508,20 @@ class MatrixSynapseServiceTest {
             any(HttpEntity.class),
             eq(String.class)))
         .thenThrow(
+            HttpClientErrorException.create(
+                HttpStatus.NOT_FOUND,
+                "Not Found",
+                null,
+                "{\"errcode\":\"M_NOT_FOUND\"}".getBytes(java.nio.charset.StandardCharsets.UTF_8),
+                java.nio.charset.StandardCharsets.UTF_8))
+        .thenThrow(
             HttpClientErrorException.create(HttpStatus.NOT_FOUND, "Not Found", null, null, null))
         .thenThrow(new HttpServerErrorException(HttpStatus.SERVICE_UNAVAILABLE))
         .thenReturn(org.springframework.http.ResponseEntity.ok("{\"members\":[]}"));
 
     assertThat(matrixSynapseService().isRoomConfirmedGone(MATRIX_ROOM_ID)).isTrue();
+    // A 404 that does not come from Synapse confirms nothing.
+    assertThat(matrixSynapseService().isRoomConfirmedGone(MATRIX_ROOM_ID)).isFalse();
     assertThat(matrixSynapseService().isRoomConfirmedGone(MATRIX_ROOM_ID)).isFalse();
     assertThat(matrixSynapseService().isRoomConfirmedGone(MATRIX_ROOM_ID)).isFalse();
   }
@@ -2798,10 +2872,35 @@ class MatrixSynapseServiceTest {
   @Test
   void makeRoomAdmin_shouldRaiseTheUserWithTheAdminToken() {
     var service = ensureAdminServiceSpy();
+    org.mockito.Mockito.doReturn(Optional.of(List.of()))
+        .when(service)
+        .readRoomState(MATRIX_ROOM_ID);
     when(matrixRoomClient.makeRoomAdmin(MATRIX_ROOM_ID, COLLEAGUE_ID, ADMIN_TOKEN))
         .thenReturn(true);
 
     assertThat(service.makeRoomAdmin(MATRIX_ROOM_ID, COLLEAGUE_ID)).isTrue();
+  }
+
+  /** A grant is not reported as done when the room cannot be read again after it (#2019). */
+  @Test
+  void makeRoomAdmin_shouldReturnFalse_whenTheRoomStateCannotBeReadAfterTheGrant() {
+    var service = ensureAdminServiceSpy();
+    org.mockito.Mockito.doReturn(Optional.of(List.of()), Optional.empty())
+        .when(service)
+        .readRoomState(MATRIX_ROOM_ID);
+    when(matrixRoomClient.makeRoomAdmin(MATRIX_ROOM_ID, COLLEAGUE_ID, ADMIN_TOKEN))
+        .thenReturn(true);
+
+    assertThat(service.makeRoomAdmin(MATRIX_ROOM_ID, COLLEAGUE_ID)).isFalse();
+  }
+
+  @Test
+  void makeRoomAdmin_shouldReturnFalse_whenTheRoomStateCannotBeRead() {
+    var service = ensureAdminServiceSpy();
+    org.mockito.Mockito.doReturn(Optional.empty()).when(service).readRoomState(MATRIX_ROOM_ID);
+
+    assertThat(service.makeRoomAdmin(MATRIX_ROOM_ID, COLLEAGUE_ID)).isFalse();
+    verify(matrixRoomClient, never()).makeRoomAdmin(any(), any(), any());
   }
 
   @Test

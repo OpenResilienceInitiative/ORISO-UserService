@@ -119,7 +119,7 @@ public class MatrixGroupCallBindingService {
     if (members == null || !members.contains(caller)) return false;
     if (!callRoom.isBoundBy(sourceRoomId, callId, mediaRoomId, caller)) return false;
     Set<String> invitees =
-        CallInvitees.of(users, consultants, members, caller, conversation.getTenantId());
+        CallInvitees.of(users, consultants, members, caller, conversation.getTenantId(), null);
 
     Result written =
         new TransactionTemplate(transactionManager)

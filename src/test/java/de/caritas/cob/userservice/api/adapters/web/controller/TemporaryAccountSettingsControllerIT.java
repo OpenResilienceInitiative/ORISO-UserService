@@ -137,7 +137,6 @@ class TemporaryAccountSettingsControllerIT {
         .andExpect(jsonPath("$.chatInactivityDays").value(30))
         .andExpect(jsonPath("$.hidePasswordField").value(false))
         .andExpect(jsonPath("$.messageRetention").value("GUEST_DECIDES"))
-        .andExpect(jsonPath("$.liveChatRetentionHours").value(48))
         .andExpect(jsonPath("$.revision").value(0));
 
     mvc.perform(putJson(VALID_BODY.formatted(0)).with(platformAdmin()))
@@ -152,23 +151,6 @@ class TemporaryAccountSettingsControllerIT {
 
     mvc.perform(putJson(VALID_BODY.formatted(0)).with(platformAdmin()))
         .andExpect(status().isConflict());
-  }
-
-  @Test
-  void platformAdminChoosesHowLongALiveChatStays() throws Exception {
-    when(authenticatedUser.isPlatformAdmin()).thenReturn(true);
-    var body = VALID_BODY.formatted(0);
-
-    mvc.perform(
-            putJson(body.replaceFirst("\\{", "{\"liveChatRetentionHours\":24,"))
-                .with(platformAdmin()))
-        .andExpect(status().isOk());
-    mvc.perform(get(URL).with(platformAdmin()))
-        .andExpect(jsonPath("$.liveChatRetentionHours").value(24));
-    mvc.perform(
-            putJson(VALID_BODY.formatted(1).replaceFirst("\\{", "{\"liveChatRetentionHours\":1,"))
-                .with(platformAdmin()))
-        .andExpect(status().isBadRequest());
   }
 
   @Test

@@ -13,6 +13,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.lenient;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -20,7 +21,9 @@ import static org.mockito.Mockito.when;
 
 import de.caritas.cob.userservice.api.adapters.matrix.MatrixSynapseService;
 import de.caritas.cob.userservice.api.model.Chat;
+import de.caritas.cob.userservice.api.model.ChatMatrixRoom;
 import de.caritas.cob.userservice.api.model.Consultant;
+import de.caritas.cob.userservice.api.port.out.ChatMatrixRoomRepository;
 import de.caritas.cob.userservice.api.port.out.ChatRepository;
 import de.caritas.cob.userservice.api.workflow.delete.model.ConsultantDeletionWorkflowDTO;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionWorkflowError;
@@ -41,6 +44,8 @@ public class DeleteChatActionTest {
   @InjectMocks private DeleteChatAction deleteChatAction;
 
   @Mock private ChatRepository chatRepository;
+
+  @Mock private ChatMatrixRoomRepository chatMatrixRoomRepository;
 
   @Mock
   private de.caritas.cob.userservice.api.service.matrixgroup.GroupMatrixLifecycleCleanup
@@ -66,6 +71,21 @@ public class DeleteChatActionTest {
     assertThat(workflowErrors, hasSize(0));
     verify(this.chatRepository, times(1)).findByChatOwner(any());
     verifyNoInteractions(this.matrixSynapseService);
+  }
+
+  @Test
+  public void execute_Should_leaveAKeptChatAlone() {
+    var chats = new EasyRandom().objects(Chat.class, 2).collect(Collectors.toList());
+    when(this.chatRepository.findByChatOwner(any())).thenReturn(chats);
+    var workflowDTO = new ConsultantDeletionWorkflowDTO(new Consultant(), new ArrayList<>());
+    workflowDTO.getKeptChatIds().add(chats.get(0).getId());
+
+    this.deleteChatAction.execute(workflowDTO);
+
+    verify(participationHistory, never()).deleteSeries(chats.get(0));
+    verify(matrixSynapseService, never()).purgeRoom(chats.get(0).getMatrixRoomId());
+    verify(chatService, never()).deleteChatRecords(chats.get(0));
+    verify(chatService).deleteChatRecords(chats.get(1));
   }
 
   @Test
@@ -137,5 +157,138 @@ public class DeleteChatActionTest {
     assertThat(workflowErrors.get(0).getIdentifier(), is(chat.getMatrixRoomId()));
     assertThat(workflowErrors.get(0).getReason(), is("Unable to delete Matrix room"));
     assertThat(workflowErrors.get(0).getTimestamp(), notNullValue());
+  }
+
+  /** ORISO-Frontend#2974: without its row nobody knows the room any more, and nothing retries. */
+  @Test
+  void execute_Should_keepOnlyTheChatWhoseRoomCouldNotBePurged() {
+    Chat kept = new EasyRandom().nextObject(Chat.class);
+    Chat gone = new EasyRandom().nextObject(Chat.class);
+    kept.setId(1L);
+    gone.setId(2L);
+    gone.setMatrixRoomId("!gone");
+    kept.setMatrixRoomId("!kept");
+    when(this.chatRepository.findByChatOwner(any())).thenReturn(List.of(kept, gone));
+    when(this.matrixSynapseService.purgeRoom("!kept")).thenReturn(false, true);
+
+    var firstRun = new ConsultantDeletionWorkflowDTO(new Consultant(), new ArrayList<>());
+    this.deleteChatAction.execute(firstRun);
+
+    assertThat(firstRun.getDeletionWorkflowErrors(), hasSize(1));
+    verify(this.chatService).deleteChatRecords(gone);
+    verify(this.chatService, never()).deleteChatRecords(kept);
+
+    var nextRun = new ConsultantDeletionWorkflowDTO(new Consultant(), new ArrayList<>());
+    this.deleteChatAction.execute(nextRun);
+
+    assertThat(nextRun.getDeletionWorkflowErrors(), hasSize(0));
+    verify(this.chatService).deleteChatRecords(kept);
+  }
+
+  @Test
+  void execute_Should_keepTheChat_When_theRoomOfItsNextDateCannotBePurged() {
+    Chat chat = new EasyRandom().nextObject(Chat.class);
+    when(this.chatRepository.findByChatOwner(any())).thenReturn(singletonList(chat));
+    when(this.chatMatrixRoomRepository.findBySeries_IdInOrderByOccurrenceIndexAsc(
+            List.of(chat.getId())))
+        .thenReturn(List.of(new ChatMatrixRoom("!next", chat, 1, 7L)));
+    when(this.matrixSynapseService.purgeRoom("!next"))
+        .thenThrow(new IllegalStateException("Synapse down"));
+    var workflowDTO = new ConsultantDeletionWorkflowDTO(new Consultant(), new ArrayList<>());
+
+    this.deleteChatAction.execute(workflowDTO);
+
+    assertThat(workflowDTO.getDeletionWorkflowErrors(), hasSize(1));
+    assertThat(workflowDTO.getDeletionWorkflowErrors().get(0).getIdentifier(), is("!next"));
+    verify(this.matrixSynapseService).purgeRoom(chat.getMatrixRoomId());
+    verify(this.chatService, never()).deleteChatRecords(any());
+  }
+
+  @Test
+  void execute_Should_keepTheChatUntilTheRoomOfItsNextDateIsPurged() {
+    Chat chat = new EasyRandom().nextObject(Chat.class);
+    when(this.chatRepository.findByChatOwner(any())).thenReturn(singletonList(chat));
+    when(this.chatMatrixRoomRepository.findBySeries_IdInOrderByOccurrenceIndexAsc(
+            List.of(chat.getId())))
+        .thenReturn(List.of(new ChatMatrixRoom("!next", chat, 1, 7L)));
+    when(this.matrixSynapseService.purgeRoom(chat.getMatrixRoomId())).thenReturn(true);
+    when(this.matrixSynapseService.purgeRoom("!next")).thenReturn(false, true);
+
+    var firstRun = new ConsultantDeletionWorkflowDTO(new Consultant(), new ArrayList<>());
+    this.deleteChatAction.execute(firstRun);
+
+    assertThat(firstRun.getDeletionWorkflowErrors(), hasSize(1));
+    assertThat(firstRun.getDeletionWorkflowErrors().get(0).getIdentifier(), is("!next"));
+    verify(this.chatService, never()).deleteChatRecords(any());
+
+    var nextRun = new ConsultantDeletionWorkflowDTO(new Consultant(), new ArrayList<>());
+    this.deleteChatAction.execute(nextRun);
+
+    assertThat(nextRun.getDeletionWorkflowErrors(), hasSize(0));
+    verify(this.chatService).deleteChatRecords(chat);
+  }
+
+  /** CodeRabbit on #2025: an account with many rooms must not work on beside the nightly run. */
+  /** #2025: the recorded rooms of all chats come from one read, not one per chat. */
+  @Test
+  void execute_Should_readTheRecordedRoomsOfAllChatsAtOnce() {
+    var random = new EasyRandom();
+    Chat first = random.nextObject(Chat.class);
+    Chat second = random.nextObject(Chat.class);
+    when(this.chatRepository.findByChatOwner(any())).thenReturn(List.of(first, second));
+    when(this.chatMatrixRoomRepository.findBySeries_IdInOrderByOccurrenceIndexAsc(
+            List.of(first.getId(), second.getId())))
+        .thenReturn(
+            List.of(
+                new ChatMatrixRoom("!first-next", first, 1, 7L),
+                new ChatMatrixRoom("!second-next", second, 1, 7L)));
+    when(this.matrixSynapseService.purgeRoom(any())).thenReturn(true);
+
+    this.deleteChatAction.execute(
+        new ConsultantDeletionWorkflowDTO(new Consultant(), new ArrayList<>()));
+
+    verify(this.chatMatrixRoomRepository, times(1))
+        .findBySeries_IdInOrderByOccurrenceIndexAsc(any());
+    verify(this.matrixSynapseService).purgeRoom("!first-next");
+    verify(this.matrixSynapseService).purgeRoom("!second-next");
+  }
+
+  @Test
+  void execute_Should_stopBeforeTheNextChat_When_anotherRunTookOver() {
+    var chats = new EasyRandom().objects(Chat.class, 2).collect(Collectors.toList());
+    when(this.chatRepository.findByChatOwner(any())).thenReturn(chats);
+    var held = List.of(true, false).iterator();
+
+    this.deleteChatAction.execute(
+        new ConsultantDeletionWorkflowDTO(new Consultant(), new ArrayList<>(), held::next));
+
+    verify(this.matrixSynapseService).purgeRoom(chats.get(0).getMatrixRoomId());
+    verify(this.matrixSynapseService, org.mockito.Mockito.never())
+        .purgeRoom(chats.get(1).getMatrixRoomId());
+    verifyNoInteractions(this.chatService);
+  }
+
+  /** The lease runs out while the first of a circle's rooms is being purged. */
+  @Test
+  void execute_Should_touchNothingMore_When_theLeaseIsLostDuringARoomPurge() {
+    Chat chat = new EasyRandom().nextObject(Chat.class);
+    when(this.chatRepository.findByChatOwner(any())).thenReturn(singletonList(chat));
+    when(this.chatMatrixRoomRepository.findBySeries_IdInOrderByOccurrenceIndexAsc(
+            List.of(chat.getId())))
+        .thenReturn(List.of(new ChatMatrixRoom("!next", chat, 1, 7L)));
+    var held = new java.util.concurrent.atomic.AtomicBoolean(true);
+    when(this.matrixSynapseService.purgeRoom(chat.getMatrixRoomId()))
+        .thenAnswer(
+            call -> {
+              held.set(false);
+              return true;
+            });
+    var workflowDTO = new ConsultantDeletionWorkflowDTO(new Consultant(), new ArrayList<>());
+    workflowDTO.setRunStillOwned(held::get);
+
+    this.deleteChatAction.execute(workflowDTO);
+
+    verify(this.matrixSynapseService, never()).purgeRoom("!next");
+    verify(this.chatService, never()).deleteChatRecords(any());
   }
 }

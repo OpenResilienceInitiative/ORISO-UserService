@@ -79,6 +79,7 @@ public class GroupChatAdmissionProcessor {
     var series = chats.findSeriesForAppointmentMailUpdate(request.getSeriesId());
     var consultant = consultants.findByIdAndDeleteDateIsNull(request.getConsultantId());
     if (series.isEmpty()
+        || series.get().isDeletionPending()
         || ChatConverter.conversationTypeOf(series.get()) != ConversationType.SELF_HELP
         || consultant.isEmpty()
         || request.getAdmittedRole() == null) {

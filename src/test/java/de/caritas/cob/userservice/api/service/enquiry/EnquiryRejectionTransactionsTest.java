@@ -48,7 +48,6 @@ class EnquiryRejectionTransactionsTest {
             rejections,
             consultants,
             agencies,
-            mock(UserRepository.class),
             discussions,
             mock(EventNotificationRepository.class),
             lifecycle,

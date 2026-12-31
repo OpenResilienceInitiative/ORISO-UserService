@@ -51,8 +51,13 @@ import org.springframework.lang.Nullable;
 @Getter
 @Setter
 @ToString
-@Filter(name = TenantFilter.NAME, condition = TenantFilter.CONDITION_WITH_LEGACY_ROWS_OF_TENANT_ONE)
-public class Session implements TenantAware, SessionRoom {
+@Filter(name = TenantFilter.NAME, condition = TenantFilter.SESSION_CONDITION)
+public class Session implements AskerOwned, SessionRoom {
+
+  @Override
+  public String ownerAskerId() {
+    return user == null ? null : user.getUserId();
+  }
 
   public enum RegistrationType {
     REGISTERED,
@@ -376,6 +381,17 @@ public class Session implements TenantAware, SessionRoom {
   @Column(name = "direct_invitation_conversation", nullable = false, updatable = false)
   @Builder.Default
   private boolean directInvitationConversation = false;
+
+  /**
+   * ORISO-UserService#1050: the conversation was registered anonymous-style (a live-chat guest, or
+   * a registered account that asked for a guest-style chat), so it may be offered by topic across
+   * counselling centres. Decided once when the conversation is created and never derived from the
+   * postcode afterwards: an ordinary registration stays with its centre whatever postcode it has.
+   */
+  @org.hibernate.annotations.ColumnDefault("false")
+  @Column(name = "anonymous_style", nullable = false, updatable = false)
+  @Builder.Default
+  private boolean anonymousStyle = false;
 
   /**
    * ORISO-Frontend#1315: when the advice seeker was told in her room that a supervisor of the

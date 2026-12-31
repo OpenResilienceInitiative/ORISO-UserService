@@ -70,7 +70,7 @@ public class ConsultantDataProviderTest {
     consultant.setAbsent(true);
     consultant.setAbsenceStart(today.plusDays(3));
     consultant.setAbsenceEnd(today.plusDays(10));
-    when(agencyService.getAgencies(any())).thenReturn(List.of());
+    when(agencyService.getAgenciesWithoutCaching(any())).thenReturn(List.of());
 
     var result = underTest.retrieveData(consultant);
 
@@ -87,7 +87,7 @@ public class ConsultantDataProviderTest {
     consultant.setAbsent(true);
     consultant.setAbsenceStart(today.minusDays(10));
     consultant.setAbsenceEnd(today.minusDays(1));
-    when(agencyService.getAgencies(any())).thenReturn(List.of());
+    when(agencyService.getAgenciesWithoutCaching(any())).thenReturn(List.of());
 
     var result = underTest.retrieveData(consultant);
 
@@ -102,7 +102,7 @@ public class ConsultantDataProviderTest {
     consultant.setConsultantAgencies(new HashSet<>());
     consultant.setAvatarKind(ConsultantAvatarKind.ICON);
     consultant.setAvatarId("motif-24");
-    when(agencyService.getAgencies(any())).thenReturn(List.of());
+    when(agencyService.getAgenciesWithoutCaching(any())).thenReturn(List.of());
 
     var result = underTest.retrieveData(consultant);
 
@@ -116,7 +116,7 @@ public class ConsultantDataProviderTest {
     consultant.setConsultantAgencies(new HashSet<>());
     consultant.setAvatarKind(null);
     consultant.setAvatarId(null);
-    when(agencyService.getAgencies(any())).thenReturn(List.of());
+    when(agencyService.getAgenciesWithoutCaching(any())).thenReturn(List.of());
 
     var result = underTest.retrieveData(consultant);
 
@@ -130,7 +130,7 @@ public class ConsultantDataProviderTest {
     consultant.setChatRecoveryMode("LOGIN_PASSWORD");
     consultant.setChatRecoveryPolicyRevision(7L);
     consultant.setConsultantAgencies(new HashSet<>());
-    when(agencyService.getAgencies(any())).thenReturn(List.of());
+    when(agencyService.getAgenciesWithoutCaching(any())).thenReturn(List.of());
 
     var result = underTest.retrieveData(consultant);
 
@@ -147,7 +147,7 @@ public class ConsultantDataProviderTest {
   public void
       retrieveData_Should_ReturnUserDataResponseDTOWithAgencyDTO_When_ProvidedWithCorrectConsultant() {
     when(authenticatedUser.getRoles()).thenReturn(asSet(UserRole.CONSULTANT.getValue()));
-    when(agencyService.getAgencies(any())).thenReturn(List.of(AGENCY_DTO_SUCHT));
+    when(agencyService.getAgenciesWithoutCaching(any())).thenReturn(List.of(AGENCY_DTO_SUCHT));
 
     List<AgencyDTO> result = underTest.retrieveData(CONSULTANT_WITH_AGENCY).getAgencies();
 
@@ -159,7 +159,7 @@ public class ConsultantDataProviderTest {
   @ValueSource(booleans = {false, true})
   public void retrieveData_Should_ReturnMinimalProfile_When_AgencyServiceReturnsServerError(
       boolean withBody) {
-    when(agencyService.getAgencies(any()))
+    when(agencyService.getAgenciesWithoutCaching(any()))
         .thenThrow(
             HttpServerErrorException.create(
                 HttpStatus.INTERNAL_SERVER_ERROR,
@@ -186,7 +186,7 @@ public class ConsultantDataProviderTest {
 
   @Test
   void agencyTransportFailureKeepsMinimalProfileWithoutLoggingExceptionDetails() {
-    when(agencyService.getAgencies(any()))
+    when(agencyService.getAgenciesWithoutCaching(any()))
         .thenThrow(new ResourceAccessException(PRIVATE_DIAGNOSTIC));
 
     try (var logs = LogbackCaptor.forClass(ConsultantDataProvider.class)) {
@@ -207,7 +207,8 @@ public class ConsultantDataProviderTest {
 
   @Test
   void consultingTypeFailureDisablesAnonymousConversationsWithoutLoggingExceptionDetails() {
-    when(agencyService.getAgencies(any())).thenReturn(List.of(new AgencyDTO().consultingType(1)));
+    when(agencyService.getAgenciesWithoutCaching(any()))
+        .thenReturn(List.of(new AgencyDTO().consultingType(1)));
     when(consultingTypeManager.getConsultingTypeSettings(1))
         .thenThrow(new ResourceAccessException(PRIVATE_DIAGNOSTIC));
 
@@ -225,7 +226,7 @@ public class ConsultantDataProviderTest {
 
   @Test
   public void retrieveData_Should_ReturnMinimalProfile_When_AgencyServiceReturnsNotFound() {
-    when(agencyService.getAgencies(any()))
+    when(agencyService.getAgenciesWithoutCaching(any()))
         .thenThrow(new HttpClientErrorException(HttpStatus.NOT_FOUND));
 
     var result = underTest.retrieveData(CONSULTANT_WITH_AGENCY);
@@ -238,7 +239,7 @@ public class ConsultantDataProviderTest {
 
   @Test
   public void retrieveData_Should_ReturnValidData() {
-    when(agencyService.getAgencies(any())).thenReturn(List.of(AGENCY_DTO_SUCHT));
+    when(agencyService.getAgenciesWithoutCaching(any())).thenReturn(List.of(AGENCY_DTO_SUCHT));
 
     when(authenticatedUser.getGrantedAuthorities())
         .thenReturn(asSet(GRANTED_AUTHORIZATION_CONSULTANT_DEFAULT));
@@ -273,7 +274,7 @@ public class ConsultantDataProviderTest {
   public void
       retrieveData_Should_returnDataWithAnonymousConversationsTrue_When_consultantHasAtLeastOneConsultingTypeWithAnonymousConversationsAllowed() {
     Consultant consultant = new EasyRandom().nextObject(Consultant.class);
-    when(this.agencyService.getAgencies(any()))
+    when(this.agencyService.getAgenciesWithoutCaching(any()))
         .thenReturn(List.of(new AgencyDTO().consultingType(1)));
     when(this.consultingTypeManager.getConsultingTypeSettings(anyInt()))
         .thenReturn(new ExtendedConsultingTypeResponseDTO().isAnonymousConversationAllowed(true));
@@ -287,7 +288,7 @@ public class ConsultantDataProviderTest {
   public void
       retrieveData_Should_returnDataWithAnonymousConversationsFalse_When_allConsultingTypesHaveAnonymousConversationsDisabled() {
     Consultant consultant = new EasyRandom().nextObject(Consultant.class);
-    when(this.agencyService.getAgencies(any()))
+    when(this.agencyService.getAgenciesWithoutCaching(any()))
         .thenReturn(List.of(new AgencyDTO().consultingType(1)));
     when(this.consultingTypeManager.getConsultingTypeSettings(anyInt()))
         .thenReturn(new ExtendedConsultingTypeResponseDTO().isAnonymousConversationAllowed(false));
@@ -302,7 +303,7 @@ public class ConsultantDataProviderTest {
       retrieveData_Should_returnDataWithHasArchiveTrue_When_ConsultantHasRegisteredSessions() {
     Consultant consultant = new EasyRandom().nextObject(Consultant.class);
     consultant.setTeamConsultant(false);
-    when(this.agencyService.getAgencies(any()))
+    when(this.agencyService.getAgenciesWithoutCaching(any()))
         .thenReturn(List.of(new AgencyDTO().consultingType(1)));
     when(this.consultingTypeManager.getConsultingTypeSettings(anyInt()))
         .thenReturn(new ExtendedConsultingTypeResponseDTO().isAnonymousConversationAllowed(false));
@@ -319,7 +320,7 @@ public class ConsultantDataProviderTest {
       retrieveData_Should_returnDataWithHasArchiveFalse_When_ConsultantHasNoRegisteredSessions() {
     Consultant consultant = new EasyRandom().nextObject(Consultant.class);
     consultant.setTeamConsultant(false);
-    when(this.agencyService.getAgencies(any()))
+    when(this.agencyService.getAgenciesWithoutCaching(any()))
         .thenReturn(List.of(new AgencyDTO().consultingType(1)));
     when(this.consultingTypeManager.getConsultingTypeSettings(anyInt()))
         .thenReturn(new ExtendedConsultingTypeResponseDTO().isAnonymousConversationAllowed(false));
@@ -336,7 +337,7 @@ public class ConsultantDataProviderTest {
       retrieveData_Should_returnDataWithHasArchiveTrue_When_ConsultantHasNoRegisteredSessionsButIsTeamConsultant() {
     Consultant consultant = easyRandom.nextObject(Consultant.class);
     consultant.setTeamConsultant(true);
-    when(this.agencyService.getAgencies(any()))
+    when(this.agencyService.getAgenciesWithoutCaching(any()))
         .thenReturn(List.of(new AgencyDTO().consultingType(1)));
     when(this.consultingTypeManager.getConsultingTypeSettings(anyInt()))
         .thenReturn(new ExtendedConsultingTypeResponseDTO().isAnonymousConversationAllowed(false));

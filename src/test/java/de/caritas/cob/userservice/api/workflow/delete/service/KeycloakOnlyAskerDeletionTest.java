@@ -30,6 +30,7 @@ class KeycloakOnlyAskerDeletionTest {
   @Autowired UserRepository users;
   @Autowired DraftMessageRepository drafts;
   @Autowired EventNotificationRepository notifications;
+  @Autowired de.caritas.cob.userservice.api.port.out.MediaAiConsentRepository consents;
   @Autowired jakarta.persistence.EntityManager entityManager;
 
   @Test
@@ -53,7 +54,23 @@ class KeycloakOnlyAskerDeletionTest {
             .title("private")
             .createDate(now)
             .build());
+    consents.save(consent(id, "!room:matrix.test"));
+    consents.save(consent(id, "!second:matrix.test"));
+    consents.save(consent("someone-else", "!room:matrix.test"));
     entityManager.flush();
+    // The first attempt already fails at the consents.
+    var unreliableConsents =
+        org.mockito.Mockito.mock(
+            de.caritas.cob.userservice.api.port.out.MediaAiConsentRepository.class,
+            org.mockito.AdditionalAnswers.delegatesTo(consents));
+    org.mockito.Mockito.doThrow(new IllegalStateException("db down"))
+        .doAnswer(
+            call -> {
+              consents.deleteByUserId(call.getArgument(0));
+              return null;
+            })
+        .when(unreliableConsents)
+        .deleteByUserId(id);
     var failIdentity = new AtomicBoolean(true);
     var identityPresent = new AtomicBoolean(true);
     var identityCalls = new AtomicInteger();
@@ -94,8 +111,22 @@ class KeycloakOnlyAskerDeletionTest {
               "notifications", new DeleteAskerEventNotificationsAction(notifications));
       context
           .getBeanFactory()
+          .registerSingleton(
+              "mediaAiConsents",
+              new de.caritas.cob.userservice.api.workflow.delete.action.asker
+                  .DeleteAskerMediaAiConsentsAction(unreliableConsents));
+      context
+          .getBeanFactory()
           .registerSingleton("identity", new DeleteKeycloakAskerAction(remover));
       var service = new InactiveAskerDeletionService(users, new ActionsRegistry(context));
+      assertThat(service.delete(id))
+          .singleElement()
+          .satisfies(
+              error ->
+                  assertThat(error.getDeletionTargetType())
+                      .isEqualTo(DeletionTargetType.USER_CONTENT));
+      assertThat(identityCalls).hasValue(0);
+      assertThat(consents.findByUserIdAndRoomId(id, "!room:matrix.test")).isPresent();
       assertThat(service.delete(id))
           .singleElement()
           .satisfies(
@@ -109,11 +140,22 @@ class KeycloakOnlyAskerDeletionTest {
       assertThat(drafts.findAll().stream().anyMatch(d -> id.equals(d.getUserId()))).isFalse();
       assertThat(notifications.findAll().stream().anyMatch(n -> id.equals(n.getRecipientUserId())))
           .isFalse();
+      assertThat(consents.countByUserId(id)).isZero();
+      assertThat(consents.findByUserIdAndRoomId("someone-else", "!room:matrix.test")).isPresent();
       assertThat(service.delete(id)).isEmpty();
       assertThat(identityCalls).hasValue(3);
       assertThat(users.findById(id)).isEmpty();
     } finally {
       remote.stop(0);
     }
+  }
+
+  private static de.caritas.cob.userservice.api.model.MediaAiConsent consent(
+      String userId, String roomId) {
+    var consent = new de.caritas.cob.userservice.api.model.MediaAiConsent();
+    consent.setUserId(userId);
+    consent.setRoomId(roomId);
+    consent.setConsentedAt(java.time.Instant.parse("2026-12-22T10:00:00Z"));
+    return consent;
   }
 }

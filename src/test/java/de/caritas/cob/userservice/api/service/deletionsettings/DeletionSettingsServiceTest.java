@@ -67,7 +67,7 @@ class DeletionSettingsServiceTest {
             Clock.fixed(NOW, ZoneOffset.UTC));
     stored = new ArrayList<>();
     for (var key : DeletionSettingKey.values()) {
-      stored.add(new DeletionSetting(key.getKey(), key.getDefaultValue().toString(), null, null));
+      stored.add(new DeletionSetting(key.getKey(), key.defaultText(), null, null));
     }
     when(settingRepository.findAll()).thenAnswer(i -> stored);
     when(settingRepository.findAllForUpdate(anyCollection()))
@@ -103,14 +103,14 @@ class DeletionSettingsServiceTest {
     assertThat(mail.max()).isEqualTo("P30D");
     assertThat(byKey(current, "deletion.chatType.INTERNAL_GROUP_CHAT.retention").appliesTo())
         .isEqualTo("STAFF_IMMEDIATELY");
-    assertThat(byKey(current, "deletion.chatType.LIVE_CHAT.retention").inEffect()).isFalse();
+    assertThat(byKey(current, "deletion.chatType.GROUP_CHAT.retention").inEffect()).isFalse();
   }
 
   /**
-   * "In effect" means a deletion reads the value today. The mail read window and the case handover
-   * retention do. An advice seeker deletes only their own 1:1 chats, and a self-help group's
-   * session belongs to no advice seeker, so no deletion reaches the group-chat window yet (review
-   * on #1941). Everything else is only stored and logged so far.
+   * "In effect" means a deletion reads the value today: the mail read window, both live chat
+   * values, the group-chat read window (deleting a self-help circle), the account read window, the
+   * circles of a deleted counsellor and the case handover retention do. Everything else is only
+   * stored and logged so far.
    */
   @Test
   void current_marksOnlyTheValuesAJobReadsAsInEffect() {
@@ -121,7 +121,14 @@ class DeletionSettingsServiceTest {
             .toList();
 
     assertThat(inEffect)
-        .containsExactly("deletion.chatType.MAIL.readWindow", "deletion.caseHandover.retention");
+        .containsExactly(
+            "deletion.chatType.MAIL.readWindow",
+            "deletion.chatType.LIVE_CHAT.endAfter",
+            "deletion.chatType.LIVE_CHAT.retention",
+            "deletion.chatType.GROUP_CHAT.readWindow",
+            "deletion.adviceSeekerAccount.readWindow",
+            "deletion.staffAccount.circles",
+            "deletion.caseHandover.retention");
   }
 
   @Test
@@ -236,6 +243,19 @@ class DeletionSettingsServiceTest {
         .isEqualTo(Duration.ofDays(14));
   }
 
+  /** ORISO-Frontend#2974: deleting the whole account has a window of its own, by default 48 h. */
+  @Test
+  void readWindowForAdviceSeekerAccountDeletion_isAValueOfItsOwn() {
+    setStored("deletion.chatType.MAIL.readWindow", "P30D");
+    assertThat(service.readWindowForAdviceSeekerAccountDeletion()).isEqualTo(Duration.ofHours(48));
+
+    setStored("deletion.adviceSeekerAccount.readWindow", "P7D");
+    assertThat(service.readWindowForAdviceSeekerAccountDeletion()).isEqualTo(Duration.ofDays(7));
+
+    setStored("deletion.adviceSeekerAccount.readWindow", "OFF");
+    assertThat(service.readWindowForAdviceSeekerAccountDeletion()).isEqualTo(Duration.ofHours(48));
+  }
+
   @Test
   void update_rejectsFractionsOfASecond() {
     assertInvalid(List.of(new Change("deletion.chatType.MAIL.readWindow", "P14DT0.5S")));
@@ -304,9 +324,15 @@ class DeletionSettingsServiceTest {
     assertThat(DeletionSettingsService.format(Duration.ZERO)).isEqualTo("PT0S");
   }
 
-  /** Decided 2026-12-22: every period goes down to seconds and to "immediately". */
+  /**
+   * Decided 2026-12-22: every period goes down to seconds and to "immediately". Only the end of a
+   * forgotten live chat does not: it would end every running chat.
+   */
   @ParameterizedTest
-  @EnumSource(DeletionSettingKey.class)
+  @EnumSource(
+      value = DeletionSettingKey.class,
+      names = {"LIVE_CHAT_END_AFTER", "STAFF_ACCOUNT_CIRCLES"},
+      mode = EnumSource.Mode.EXCLUDE)
   void update_acceptsHalfAMinuteAndImmediatelyForEveryValue(DeletionSettingKey key) {
     for (var value : List.of("PT30S", "PT0S")) {
       var saved =
@@ -318,10 +344,14 @@ class DeletionSettingsServiceTest {
   }
 
   @ParameterizedTest
-  @EnumSource(DeletionSettingKey.class)
-  void update_switchesEveryRetentionOff_butNeverAReadWindow(DeletionSettingKey key) {
+  @EnumSource(
+      value = DeletionSettingKey.class,
+      mode = EnumSource.Mode.EXCLUDE,
+      names = "STAFF_ACCOUNT_CIRCLES")
+  void update_switchesEveryRetentionOff_butNeverAReadWindowOrALiveChatPeriod(
+      DeletionSettingKey key) {
     var off = List.of(new Change(key.getKey(), "OFF", key.getDefaultValue().toString()));
-    if (key.name().endsWith("READ_WINDOW")) {
+    if (key.name().endsWith("READ_WINDOW") || key.name().startsWith("LIVE_CHAT")) {
       assertInvalid(off);
       assertThat(service.periodOf(key)).contains(key.getDefaultValue());
       return;
@@ -477,6 +507,56 @@ class DeletionSettingsServiceTest {
     assertInvalid(List.of(new Change("deletion.chatType.MAIL.readWindow", "P7D", "two weeks")));
   }
 
+  /** Guests are told "deleted after 48 hours", so no longer period may be stored. */
+  @Test
+  void update_keepsTheLiveChatPeriodsWithinTheirLimits() {
+    var retention = DeletionSettingKey.LIVE_CHAT_RETENTION;
+    var end = DeletionSettingKey.LIVE_CHAT_END_AFTER;
+    assertInvalid(List.of(new Change(retention.getKey(), "PT48H1S")));
+    assertInvalid(List.of(new Change(end.getKey(), "PT59M59S")));
+    assertInvalid(List.of(new Change(end.getKey(), "PT24H1S")));
+
+    service.update(List.of(new Change(end.getKey(), "PT1H")), null);
+    assertThat(service.periodOf(end)).contains(Duration.ofHours(1));
+    service.update(List.of(new Change(end.getKey(), "PT24H")), null);
+    assertThat(service.periodOf(end)).contains(Duration.ofHours(24));
+  }
+
+  /** ADR-049 D2: what is already running keeps the value that applied when it started. */
+  @Test
+  void timelineOf_tellsTheValueThatAppliedWhenAPeriodStarted() {
+    var key = DeletionSettingKey.LIVE_CHAT_RETENTION;
+    setStored(key.getKey(), "PT12H");
+    var first = NOW_UTC.minusDays(3);
+    var second = NOW_UTC.minusDays(1);
+    when(changeRepository.findBySettingKeyOrderByChangedAtAscIdAsc(key.getKey()))
+        .thenReturn(
+            List.of(
+                ConfigurationChange.builder()
+                    .changedAt(first)
+                    .oldValue("PT48H")
+                    .newValue("PT24H")
+                    .build(),
+                ConfigurationChange.builder()
+                    .changedAt(second)
+                    .oldValue("PT24H")
+                    .newValue("PT12H")
+                    .build()));
+
+    var timeline = service.timelineOf(key);
+
+    assertThat(timeline.at(first.minusSeconds(1))).contains(Duration.ofHours(48));
+    assertThat(timeline.at(first.plusSeconds(1))).contains(Duration.ofHours(24));
+    assertThat(timeline.at(second.minusSeconds(1))).contains(Duration.ofHours(24));
+    assertThat(timeline.at(second.plusSeconds(1))).contains(Duration.ofHours(12));
+  }
+
+  @Test
+  void timelineOf_aValueThatNeverChanged_appliesToEverything() {
+    assertThat(service.timelineOf(DeletionSettingKey.LIVE_CHAT_END_AFTER).at(NOW_UTC.minusYears(1)))
+        .contains(Duration.ofHours(6));
+  }
+
   private void assertInvalid(List<Change> changes) {
     assertThatThrownBy(() -> service.update(changes, null))
         .isInstanceOf(InvalidDeletionSettingsException.class);
@@ -486,6 +566,73 @@ class DeletionSettingsServiceTest {
     var row = stored.stream().filter(s -> s.getKey().equals(key)).findFirst().orElseThrow();
     row.setValue(value);
     return row;
+  }
+
+  /** Frank, 2026-12-23 (ORISO-Frontend#2974): what happens to a deleted counsellor's circles. */
+  @Test
+  void current_offersTheThreeRulesForTheCirclesOfADeletedCounsellor() {
+    var circles = byKey(service.current(), "deletion.staffAccount.circles");
+
+    assertThat(circles.value()).isEqualTo("TAKEOVER_PROPOSED");
+    assertThat(circles.defaultValue()).isEqualTo("TAKEOVER_PROPOSED");
+    assertThat(circles.allowedValues())
+        .containsExactly("TAKEOVER_REQUIRED", "TAKEOVER_PROPOSED", "ALWAYS_DELETE");
+    assertThat(circles.appliesTo()).isEqualTo("STAFF_IMMEDIATELY");
+    assertThat(circles.min()).isNull();
+    assertThat(circles.max()).isNull();
+    assertThat(circles.offAllowed()).isFalse();
+    assertThat(byKey(service.current(), "deletion.chatType.MAIL.readWindow").allowedValues())
+        .isNull();
+  }
+
+  @ParameterizedTest
+  @EnumSource(StaffCircleRule.class)
+  void update_storesAndLogsTheCircleRule(StaffCircleRule rule) {
+    var other = rule == StaffCircleRule.TAKEOVER_REQUIRED ? "ALWAYS_DELETE" : "TAKEOVER_REQUIRED";
+    stored.stream()
+        .filter(row -> row.getKey().equals("deletion.staffAccount.circles"))
+        .forEach(row -> row.setValue(other));
+
+    service.update(List.of(new Change("deletion.staffAccount.circles", rule.name(), other)), null);
+
+    assertThat(service.circleRuleForStaffDeletion()).isEqualTo(rule);
+    var log = ArgumentCaptor.forClass(ConfigurationChange.class);
+    verify(changeRepository).save(log.capture());
+    assertThat(log.getValue().getOldValue()).isEqualTo(other);
+    assertThat(log.getValue().getNewValue()).isEqualTo(rule.name());
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"OFF", "PT0S", "always_delete", "", "KEEP"})
+  void update_rejectsAnUnknownCircleRule(String value) {
+    var change = List.of(new Change("deletion.staffAccount.circles", value));
+
+    assertThatThrownBy(() -> service.update(change, null))
+        .isInstanceOf(InvalidDeletionSettingsException.class)
+        .hasMessageContaining("TAKEOVER_REQUIRED, TAKEOVER_PROPOSED, ALWAYS_DELETE");
+    verify(settingRepository, never()).save(any());
+  }
+
+  @Test
+  void update_rejectsAPeriodSettingWithARuleName_andAStaleCircleRule() {
+    var wrong = List.of(new Change("deletion.chatType.MAIL.readWindow", "ALWAYS_DELETE"));
+    var stale =
+        List.of(new Change("deletion.staffAccount.circles", "ALWAYS_DELETE", "TAKEOVER_REQUIRED"));
+
+    assertThatThrownBy(() -> service.update(wrong, null))
+        .isInstanceOf(InvalidDeletionSettingsException.class);
+    assertThatThrownBy(() -> service.update(stale, null))
+        .isInstanceOf(StaleDeletionSettingsException.class);
+  }
+
+  /** A broken row must never end in circles deleted without a choice. */
+  @Test
+  void circleRuleForStaffDeletion_fallsBackToProposedForAMissingOrBrokenRow() {
+    stored.removeIf(row -> row.getKey().equals("deletion.staffAccount.circles"));
+    assertThat(service.circleRuleForStaffDeletion()).isEqualTo(StaffCircleRule.TAKEOVER_PROPOSED);
+
+    stored.add(new DeletionSetting("deletion.staffAccount.circles", "PT0S", null, null));
+    assertThat(service.circleRuleForStaffDeletion()).isEqualTo(StaffCircleRule.TAKEOVER_PROPOSED);
   }
 
   private static DeletionSettingsService.SettingView byKey(

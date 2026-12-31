@@ -968,6 +968,8 @@ public class CaseHandoverService {
 
   private void verifyPreferenceOwner(Session session) {
     User user = userAccountService.retrieveValidatedUser();
+    // The conversation's Träger, see AskerSessionTenantInterceptor. The account itself may be
+    // registered with another one (ORISO-Frontend#3066); the owner check below decides.
     Long tenantId = TenantContext.getCurrentTenant();
     boolean sessionTenantMatches =
         Objects.equals(tenantId, session.getTenantId())
@@ -977,10 +979,7 @@ public class CaseHandoverService {
         || session.getUser() == null
         || !user.getUserId().equals(session.getUser().getUserId())
         || (preferenceMultitenancyEnabled
-            && (tenantId == null
-                || tenantId <= 0
-                || !sessionTenantMatches
-                || !tenantId.equals(user.getTenantId())))) {
+            && (tenantId == null || tenantId <= 0 || !sessionTenantMatches))) {
       throw new ForbiddenException(
           "Current user is not allowed to change this conversation preference");
     }
@@ -1181,7 +1180,7 @@ public class CaseHandoverService {
                     request.getAccessType(),
                     request.getOperationId()));
             if (request.getAccessType() == AccessType.TAKEOVER) {
-              sessionOwnershipService.updateOwner(session, requester, session.getStatus(), now);
+              changeOwner(session, requester, now);
               attachStandingSupervisorAfterCommit(session.getId(), requester);
               reenforceTeamReadOnlyAfterCommit(session);
             }
@@ -1501,7 +1500,7 @@ public class CaseHandoverService {
                   request.getPreviousConsultant(),
                   AccessType.TAKEOVER,
                   request.getOperationId()));
-          sessionOwnershipService.updateOwner(session, liveRecipient, session.getStatus(), now);
+          changeOwner(session, liveRecipient, now);
           attachStandingSupervisorAfterCommit(session.getId(), liveRecipient);
           CaseHandoverRequest saved = caseHandoverRequestRepository.save(request);
           notifyGranted(saved, reason);
@@ -1651,8 +1650,7 @@ public class CaseHandoverService {
                     request.getAccessType(),
                     request.getOperationId()));
             if (request.getAccessType() == AccessType.TAKEOVER) {
-              sessionOwnershipService.updateOwner(
-                  session, request.getRequesterConsultant(), session.getStatus(), now);
+              changeOwner(session, request.getRequesterConsultant(), now);
               attachStandingSupervisorAfterCommit(
                   session.getId(), request.getRequesterConsultant());
               reenforceTeamReadOnlyAfterCommit(session);
@@ -1703,7 +1701,7 @@ public class CaseHandoverService {
     }
 
     LocalDateTime now = LocalDateTime.now(clock);
-    sessionOwnershipService.updateOwner(session, original, session.getStatus(), now);
+    changeOwner(session, original, now);
     takeover.setStatus(Status.RECLAIMED);
     takeover.setAuditOutcome(OUTCOME_RECLAIMED);
     takeover.setResolvedAt(now);
@@ -1802,6 +1800,17 @@ public class CaseHandoverService {
     return !PERMANENT_HANDOVER_REASONS.contains(
             CaseHandoverReasonCodes.canonical(takeover.getReasonCode()))
         && isActiveOwner(session, takeover.getRequesterConsultant());
+  }
+
+  /**
+   * Moves the case to its new owner. Whoever gives the case away loses the supervision side rooms
+   * with it (ORISO-Frontend#2974); their departure is queued in this transaction, so it happens
+   * exactly when the handover commits.
+   */
+  private void changeOwner(Session session, Consultant newOwner, LocalDateTime now) {
+    Consultant formerOwner = session.getConsultant();
+    sessionOwnershipService.updateOwner(session, newOwner, session.getStatus(), now);
+    sessionSupervisorFacade.queueFormerOwnerRemoval(session, formerOwner, newOwner);
   }
 
   /**
@@ -1966,8 +1975,13 @@ public class CaseHandoverService {
     }
   }
 
+  /** The conversation's own advice seeker may have registered with another Träger. */
   private void verifyUserTenant(User user, Session session) {
-    if (user == null || !Objects.equals(user.getTenantId(), session.getTenantId())) {
+    if (user == null
+        || !(Objects.equals(user.getTenantId(), session.getTenantId())
+            || (session.getUser() != null
+                && user.getUserId() != null
+                && user.getUserId().equals(session.getUser().getUserId())))) {
       throw new NotFoundException("Case handover request not found");
     }
   }

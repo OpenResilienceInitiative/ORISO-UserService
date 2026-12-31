@@ -6,6 +6,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.neovisionaries.i18n.LanguageCode;
@@ -246,6 +247,54 @@ class EnquiryRejectionControllerIT {
     assertThat(rejections.findById(sessionId).orElseThrow().getState())
         .isEqualTo(EnquiryRejection.State.CONFIRMED);
     assertThat(feed()).hasSize(1);
+  }
+
+  /** ORISO-Frontend#3066: the person asked this Träger, whatever Träger holds their account. */
+  @Test
+  void anAdviceSeekerRegisteredWithAnotherTenantIsToldAboutTheRejection() throws Exception {
+    jdbc.update("UPDATE user SET tenant_id=8 WHERE user_id=?", seekerId);
+    try {
+      mvc.perform(post("/users/sessions/{sessionId}/rejection", sessionId))
+          .andExpect(status().isNoContent());
+
+      assertThat(rejections.findById(sessionId).orElseThrow().getRecipientOutcome())
+          .isEqualTo(EnquiryRejection.RecipientOutcome.DELIVERED);
+      assertThat(feed()).hasSize(1);
+
+      // A stored notice is not enough: they read their feed as the other Träger's user.
+      signInAsTheAdviceSeekerOf(8L);
+      mvc.perform(
+              org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get(
+                      "/users/event-notifications")
+                  .param("page", "0")
+                  .param("perPage", "50"))
+          .andExpect(status().isOk())
+          .andExpect(jsonPath("$.items.length()").value(1))
+          .andExpect(jsonPath("$.items[0].eventType").value("request.denied"))
+          .andExpect(jsonPath("$.items[0].sourceSessionId").value(sessionId));
+    } finally {
+      org.springframework.security.core.context.SecurityContextHolder.clearContext();
+      TenantContext.setCurrentTenant(7L);
+      jdbc.update("UPDATE user SET tenant_id=7 WHERE user_id=?", seekerId);
+    }
+  }
+
+  private void signInAsTheAdviceSeekerOf(long tenantId) {
+    when(caller.getUserId()).thenReturn(seekerId);
+    when(caller.getTenantId()).thenReturn(tenantId);
+    when(caller.isConsultant()).thenReturn(false);
+    when(caller.getRoles()).thenReturn(Set.of("user"));
+    TenantContext.setCurrentTenant(tenantId);
+    var token =
+        org.springframework.security.oauth2.jwt.Jwt.withTokenValue("token")
+            .header("alg", "none")
+            .subject(seekerId)
+            .claim("realm_access", java.util.Map.of("roles", java.util.List.of("user")))
+            .build();
+    org.springframework.security.core.context.SecurityContextHolder.getContext()
+        .setAuthentication(
+            new org.springframework.security.oauth2.server.resource.authentication
+                .JwtAuthenticationToken(token, java.util.List.of()));
   }
 
   @Test
@@ -1329,13 +1378,13 @@ class EnquiryRejectionControllerIT {
 
   @org.junit.jupiter.params.ParameterizedTest
   @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
-  void freshIneligibleRecipientStillConfirmsVerifiedClosureWithoutRedirect(boolean foreignTenant)
+  void freshIneligibleRecipientStillConfirmsVerifiedClosureWithoutRedirect(boolean accountDeleted)
       throws Exception {
     org.mockito.Mockito.doAnswer(
             call -> {
-              if (foreignTenant) {
+              if (accountDeleted) {
                 var current = users.findById(seekerId).orElseThrow();
-                current.setTenantId(8L);
+                current.setDeleteDate(LocalDateTime.now());
                 users.save(current);
               } else {
                 lifecycle.assignAtCreation(seekerId, 7L, 12, 0L, java.time.Instant.now());
@@ -1351,12 +1400,12 @@ class EnquiryRejectionControllerIT {
     assertThat(rejections.findById(sessionId).orElseThrow().getRecipientOutcome())
         .isEqualTo(EnquiryRejection.RecipientOutcome.SUPPRESSED);
     assertThat(feed()).isEmpty();
-    if (foreignTenant)
+    if (accountDeleted)
       TenantContext.runIn(
           0L,
           () -> {
             var current = users.findById(seekerId).orElseThrow();
-            current.setTenantId(7L);
+            current.setDeleteDate(null);
             users.save(current);
           });
   }

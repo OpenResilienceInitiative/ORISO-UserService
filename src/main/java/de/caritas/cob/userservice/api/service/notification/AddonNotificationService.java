@@ -6,7 +6,9 @@ import de.caritas.cob.userservice.api.adapters.web.dto.AddonNotificationRequestD
 import de.caritas.cob.userservice.api.exception.httpresponses.BadRequestException;
 import de.caritas.cob.userservice.api.exception.httpresponses.NotFoundException;
 import de.caritas.cob.userservice.api.port.out.ConsultantRepository;
+import de.caritas.cob.userservice.api.port.out.SessionRepository;
 import de.caritas.cob.userservice.api.port.out.UserRepository;
+import de.caritas.cob.userservice.api.service.addon.AddonAskerTenants;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -97,6 +99,7 @@ public class AddonNotificationService {
 
   private final @NonNull UserRepository userRepository;
   private final @NonNull ConsultantRepository consultantRepository;
+  private final @NonNull SessionRepository sessionRepository;
   private final @NonNull EventNotificationService eventNotificationService;
   private final @NonNull AddonNotificationMailer mailer;
   private final ObjectMapper objectMapper = new ObjectMapper();
@@ -181,7 +184,10 @@ public class AddonNotificationService {
   private RecipientKind recipientKind(String userId, Long tenantId) {
     var asker = userRepository.findByUserIdForUpdate(userId).filter(u -> u.getDeleteDate() == null);
     if (asker.isPresent()) {
-      requireTenant(asker.get().getTenantId(), tenantId);
+      if (!AddonAskerTenants.belongs(
+          asker.get(), () -> sessionRepository.findByUserUserId(userId), tenantId)) {
+        throw new BadRequestException("recipient does not belong to tenantId");
+      }
       return RecipientKind.ASKER;
     }
     var consultant = consultantRepository.findActiveByIdForUpdate(userId);

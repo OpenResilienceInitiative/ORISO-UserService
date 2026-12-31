@@ -6,7 +6,7 @@ content into metric dimensions.
 
 | Metric | Type | Allowed tags | Diagnostic use |
 | --- | --- | --- | --- |
-| `oriso.live_chat.routing.decisions` | counter | `stage={availability, eligibility}`; `outcome={available, invalid_topic, no_assignment, no_eligible_consultant, availability_expired, presence_unavailable}` | Separates missing assignment, absent/ineligible consultants, expired activity leases, and unavailable Matrix presence. |
+| `oriso.live_chat.routing.decisions` | counter | `stage={availability, eligibility}`; `outcome={available, invalid_topic, no_assignment, no_eligible_consultant, acceptance_blocked, availability_expired, presence_unavailable}` | Separates missing assignment, absent/ineligible consultants, counsellors whose centres may not accept, expired activity leases, and unavailable Matrix presence. |
 | `oriso.live_chat.routing.candidates` | distribution summary | same bounded routing tags | Shows the numeric candidate population without consultant identifiers. |
 | `oriso.live_chat.availability.lookup.failures` | counter | `endpoint={anonymous_door, enquiry_details}` | Counts availability lookups that threw in `TopicConsultantAvailabilityController` / `ConversationController` and were answered as "0 available" (a WARN with topic id and exception class accompanies each). Redis read failures reach this counter through `ConsultantActivityRegistry.filterActiveOrThrow`; the endpoint still answers zero. The same read also increments `oriso.live_chat.availability.store.operations{operation=read,outcome=failure}` once. Other registry callers retain the fail-closed `filterActive` API. |
 | `oriso.live_chat.queue.visibility` | counter | `demand={none, present, unknown}`; `outcome={observed, invalid_request}` | Distinguishes observed empty demand, non-empty demand, and invalid requests that cannot answer the demand question. |
@@ -26,6 +26,8 @@ the meter registry fails.
 - `no_assignment`: the topic has no consultant relation.
 - `no_eligible_consultant`: assigned consultants are absent or Matrix reports
   nobody online.
+- `acceptance_blocked`: counsellors are active, but none of their centres may accept a chat on
+  this topic (legal texts, inactive centre or data processing agreement).
 - `availability_expired`: eligible consultants exist, but no live Redis
   availability lease remains.
 - `presence_unavailable`: Matrix presence could not be used and the deliberate

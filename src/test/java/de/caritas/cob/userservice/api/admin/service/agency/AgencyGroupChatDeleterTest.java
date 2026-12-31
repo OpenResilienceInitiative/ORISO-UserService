@@ -1,27 +1,42 @@
 package de.caritas.cob.userservice.api.admin.service.agency;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.inOrder;
+import static org.mockito.Mockito.lenient;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
+import de.caritas.cob.userservice.api.adapters.web.dto.AgencyDTO;
 import de.caritas.cob.userservice.api.model.Chat;
 import de.caritas.cob.userservice.api.model.Chat.ChatInterval;
 import de.caritas.cob.userservice.api.model.Consultant;
+import de.caritas.cob.userservice.api.port.out.ChatAgencyRepository;
+import de.caritas.cob.userservice.api.port.out.ChatAgencyRow;
 import de.caritas.cob.userservice.api.port.out.ChatRepository;
+import de.caritas.cob.userservice.api.port.out.SessionRepository;
 import de.caritas.cob.userservice.api.service.ChatService;
+import de.caritas.cob.userservice.api.service.agency.AgencyService;
 import de.caritas.cob.userservice.api.service.chat.GroupChatMatrixCleanupService;
 import de.caritas.cob.userservice.api.service.matrixgroup.ChatMatrixRoomHistory;
+import de.caritas.cob.userservice.api.tenant.TenantContext;
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
+import java.util.stream.Stream;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -35,6 +50,8 @@ class AgencyGroupChatDeleterTest {
   private static final String PREPARED_ROOM = "!prepared:oriso";
 
   @Mock private ChatRepository chatRepository;
+  @Mock private ChatAgencyRepository chatAgencyRepository;
+  @Mock private AgencyService agencies;
   @Mock private ChatService chatService;
   @Mock private ChatMatrixRoomHistory roomHistory;
   @Mock private GroupChatMatrixCleanupService matrixCleanup;
@@ -46,7 +63,35 @@ class AgencyGroupChatDeleterTest {
   void setUp() {
     deleter =
         new AgencyGroupChatDeleter(
-            chatRepository, chatService, roomHistory, matrixCleanup, transactionManager);
+            chatRepository,
+            chatAgencyRepository,
+            new CentreTenants(agencies),
+            chatService,
+            roomHistory,
+            matrixCleanup,
+            transactionManager,
+            mock(SessionRepository.class));
+  }
+
+  /**
+   * After a partly failed Träger deletion the centre may be purged: whose it was must not be lost.
+   */
+  @Test
+  void findChatsOfTenant_Should_nameTheCentresNobodyKnows_ofItsOwnersGroups() {
+    var orphan = chat(1L, true, false);
+    orphan.getChatOwner().setTenantId(5L);
+    var elsewhere = chat(2L, true, false);
+    elsewhere.getChatOwner().setTenantId(6L);
+    when(chatRepository.findCentresWithGroupChats()).thenReturn(List.of(7L, 8L));
+    when(agencies.getAgenciesWithoutCaching(any())).thenReturn(List.of());
+    when(chatRepository.findByAgencyIds(Set.of(7L, 8L))).thenReturn(List.of(orphan, elsewhere));
+    when(chatAgencyRepository.findAgencyIdsByChatIds(List.of(1L)))
+        .thenReturn(List.of(new ChatAgencyRow(1L, 7L)));
+
+    var left = deleter.findChatsOfTenant(5L);
+
+    assertThat(left.chats()).isEmpty();
+    assertThat(left.unknownCentres()).containsExactly(7L);
   }
 
   @Test
@@ -143,6 +188,79 @@ class AgencyGroupChatDeleterTest {
     verifyNoMoreInteractions(matrixCleanup);
   }
 
+  /** The other centre is another Träger's, or the caller does not get to know whose. */
+  @ParameterizedTest
+  @NullSource
+  @ValueSource(longs = 9L)
+  void deleteChatsOf_Should_leaveAndReportAChat_When_itAlsoHasACentreOfAnotherTenant(Long other) {
+    var shared = chat(6L, true, true);
+    given(shared);
+    at(shared, AGENCY, 8L);
+    var answer = new ArrayList<>(List.of(centre(AGENCY, 1L)));
+    if (other != null) {
+      answer.add(centre(8L, other));
+    }
+    when(agencies.getAgenciesWithoutCaching(any())).thenReturn(answer);
+    TenantContext.setCurrentTenant(1L);
+
+    var deleted = deleter.deleteChatsOf(AGENCY);
+
+    assertThat(deleted.count()).isZero();
+    assertThat(deleted.failedChatIds()).containsExactly(6L);
+    verify(chatService, never()).deleteChatRecords(any());
+    verify(matrixCleanup, never()).purgeUnjournaledRoom(any());
+    verify(chatAgencyRepository, never()).removeCentre(any(), any());
+  }
+
+  @Test
+  void deleteChatsOf_Should_takeOnlyTheCentreOffAChat_When_itStaysAtAnotherOfTheSameTenant() {
+    var shared = chat(6L, true, true);
+    given(shared);
+    at(shared, AGENCY, 8L);
+    when(agencies.getAgenciesWithoutCaching(any()))
+        .thenReturn(List.of(centre(AGENCY, 1L), centre(8L, 1L)));
+    TenantContext.setCurrentTenant(1L);
+
+    var deleted = deleter.deleteChatsOf(AGENCY);
+
+    assertThat(deleted).isEqualTo(new AgencyGroupChatDeleter.Deleted(0, List.of()));
+    assertThat(deleter.countChatsOf(AGENCY)).isZero();
+    verify(chatAgencyRepository).removeCentre(6L, AGENCY);
+    verify(chatService, never()).deleteChatRecords(any());
+  }
+
+  /** Whoever owns them: the counsellor may have moved to another Träger since. */
+  @Test
+  void findChatsOfTenant_Should_goByTheCentres_notByTheOwner() {
+    var movedAway = chat(7L, false, false);
+    movedAway.getChatOwner().setTenantId(9L);
+    when(chatRepository.findCentresWithGroupChats()).thenReturn(List.of(AGENCY, 8L));
+    when(agencies.getAgenciesWithoutCaching(any()))
+        .thenReturn(List.of(centre(AGENCY, 1L), centre(8L, 9L)));
+    when(chatRepository.findByAgencyIds(Set.of(AGENCY))).thenReturn(List.of(movedAway));
+
+    var found = deleter.findChatsOfTenant(1L);
+
+    assertThat(found.chats()).containsExactly(movedAway);
+    assertThat(found.centres()).containsExactly(AGENCY);
+    assertThat(deleter.findChatsOfTenant(3L).chats()).isEmpty();
+  }
+
+  @Test
+  void deleteChat_Should_destroyTheChatOnly_When_allItsCentresGo() {
+    var shared = chat(8L, false, false);
+    given(shared);
+    at(shared, AGENCY, 8L);
+    when(matrixCleanup.purgeUnjournaledRoom(CURRENT_ROOM)).thenReturn(true);
+
+    assertThatThrownBy(() -> deleter.deleteChat(shared, Set.of(AGENCY)))
+        .isInstanceOf(AgencyGroupChatDeleter.AlsoAtAnotherTenantException.class);
+    verify(chatService, never()).deleteChatRecords(any());
+
+    assertThat(deleter.deleteChat(shared, Set.of(AGENCY, 8L))).isTrue();
+    verify(chatService).deleteChatRecords(shared);
+  }
+
   @Test
   void countChatsOf_Should_countInactiveChatsToo() {
     when(chatRepository.findByAgencyIds(Set.of(AGENCY)))
@@ -151,8 +269,23 @@ class AgencyGroupChatDeleterTest {
     assertThat(deleter.countChatsOf(AGENCY)).isEqualTo(2L);
   }
 
+  @AfterEach
+  void clearTenant() {
+    TenantContext.clear();
+  }
+
+  private static AgencyDTO centre(Long id, Long tenantId) {
+    return new AgencyDTO().id(id).tenantId(tenantId);
+  }
+
+  private void at(Chat chat, Long... centres) {
+    when(chatAgencyRepository.findAgencyIdsByChatIds(List.of(chat.getId())))
+        .thenReturn(
+            Stream.of(centres).map(centre -> new ChatAgencyRow(chat.getId(), centre)).toList());
+  }
+
   private void given(Chat chat) {
-    when(chatRepository.findByAgencyIds(Set.of(AGENCY))).thenReturn(List.of(chat));
+    lenient().when(chatRepository.findByAgencyIds(Set.of(AGENCY))).thenReturn(List.of(chat));
     when(chatRepository.findByIdForUpdate(chat.getId())).thenReturn(Optional.of(chat));
     when(transactionManager.getTransaction(any())).thenAnswer(i -> new SimpleTransactionStatus());
   }

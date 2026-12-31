@@ -59,6 +59,9 @@ public class CalendarController implements UsersApi {
   private static final MediaType TEXT_CALENDAR = new MediaType("text", "calendar", UTF_8);
 
   private final CalendarService calendar;
+  private final de.caritas.cob.userservice.api.service.agencyinvitelink.DirectInvitationService
+      directInvitations;
+  private final de.caritas.cob.userservice.api.service.user.UserAccountService userAccounts;
   private final CalendarBlockerService blockers;
   private final CalendarSyncService sync;
   private final CalendarFeedService feed;
@@ -271,6 +274,13 @@ public class CalendarController implements UsersApi {
   @Override
   public ResponseEntity<Void> cancelCalendarColleagueAppointment(UUID appointmentId) {
     meetings.cancel(appointmentId);
+    return ResponseEntity.noContent().build();
+  }
+
+  @Override
+  public ResponseEntity<Void> cancelCalendarInvitationAppointment(UUID appointmentId) {
+    directInvitations.cancelUnopenedAppointment(
+        userAccounts.retrieveValidatedConsultant(), appointmentId);
     return ResponseEntity.noContent().build();
   }
 

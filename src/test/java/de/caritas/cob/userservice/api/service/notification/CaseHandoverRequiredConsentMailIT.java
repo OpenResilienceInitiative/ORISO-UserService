@@ -301,16 +301,23 @@ class CaseHandoverRequiredConsentMailIT {
     LEGACY
   }
 
+  /** ORISO-Frontend#3066: the conversation decides, in its own Träger. */
   @ParameterizedTest
   @NullSource
   @ValueSource(longs = {8L})
-  void changedSeekerTenantAfterCommitCannotReceiveTheQueuedConsentRequest(Long changedTenant) {
+  void theSeekerOfTheConversationIsAskedWhateverTraegerHoldsTheAccount(Long accountTenant) {
     var mail = queueRequiredConsent();
-    seeker.setTenantId(changedTenant);
+    seeker.setTenantId(accountTenant);
     users.save(seeker);
     assertThat(users.findByUserIdAndDeleteDateIsNull(seeker.getUserId())).isEmpty();
     delayedSender().send(mail);
-    verifyNoInteractions(delivery);
+    verify(delivery)
+        .sendConfirmed(
+            eq(7L),
+            any(),
+            eq(TenantSystemEmailDelivery.Purpose.HANDOVER_REQUESTED),
+            eq("seeker@example.test"),
+            any());
   }
 
   @Test

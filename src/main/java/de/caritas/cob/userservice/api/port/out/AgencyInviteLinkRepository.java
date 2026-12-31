@@ -48,6 +48,13 @@ public interface AgencyInviteLinkRepository
   boolean existsByIdAndConsultantIdAndLinkKindAndChatTypeIn(
       Long id, String consultantId, String linkKind, Collection<String> chatTypes);
 
+  /** Ownership check by appointment without loading or locking a row (UserService#2035). */
+  boolean existsByAppointmentIdAndConsultantIdAndLinkKindAndChatTypeIn(
+      java.util.UUID appointmentId,
+      String consultantId,
+      String linkKind,
+      Collection<String> chatTypes);
+
   /**
    * Every invitation that meets at one appointment, locked in id order: moving the appointment
    * moves all their expiries (ORISO-Frontend#2252).

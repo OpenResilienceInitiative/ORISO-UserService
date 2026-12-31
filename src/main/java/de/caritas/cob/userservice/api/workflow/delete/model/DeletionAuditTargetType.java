@@ -10,5 +10,12 @@ public enum DeletionAuditTargetType {
   AGENCY,
   TENANT,
   /** One conversation an advice seeker deleted (ORISO-Frontend#2974, ADR-049). */
-  SESSION
+  SESSION,
+  /**
+   * One appointment cancelled because the advice seeker deleted its chat (ORISO-Frontend#2974,
+   * "Sofort absagen + Mail", 19 Dec 2026).
+   */
+  SESSION_APPOINTMENT,
+  /** One self-help circle its owner deleted (ORISO-Frontend#2730, ADR-049). */
+  GROUP_CHAT
 }

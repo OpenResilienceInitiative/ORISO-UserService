@@ -42,8 +42,13 @@ import org.springframework.data.jpa.domain.support.AuditingEntityListener;
 @Setter
 @ToString
 @EntityListeners(AuditingEntityListener.class)
-@Filter(name = TenantFilter.NAME, condition = TenantFilter.CONDITION)
-public class User implements TenantAware, NotificationsAware {
+@Filter(name = TenantFilter.NAME, condition = TenantFilter.USER_CONDITION)
+public class User implements AskerOwned, NotificationsAware {
+
+  @Override
+  public String ownerAskerId() {
+    return userId;
+  }
 
   @Id
   @Column(name = "user_id", updatable = false, nullable = false)

@@ -9,8 +9,11 @@ name: Guest identity catalog
 # longer match the Frontend's dev branch. The nightly run catches a Frontend change that landed
 # without the matching UserService update.
 #
+# Geometry and persons names (ORISO-Admin#1527) come from src/utils/anonName/setNames.ts into
+# src/main/resources/identity/set-pseudonym-names.json the same way.
+#
 # Fix a failure: node scripts/contracts/sync-pseudonym-vocabulary.mjs <Frontend checkout>
-# then commit both generated files. GuestIdentityCatalogParityTest keeps the server's own roll
+# then commit the generated files. GuestIdentityCatalogParityTest keeps the server's own roll
 # table (guest-name-catalog.json) equal to the vocabulary.
 
 on:

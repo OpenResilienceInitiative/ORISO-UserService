@@ -69,6 +69,7 @@ class DpaForwardEmailServiceTest {
         DpaForwardEmailService.DpaForwardEmailCommand.forReservedTenant(
             42L,
             "lisa.simpson@example.org",
+            "Lisa Simpson",
             "https://app.oriso-dev.site/dpa-sign/single-use-token",
             LocalDateTime.parse("2026-12-18T03:04:17")));
 
@@ -76,6 +77,7 @@ class DpaForwardEmailServiceTest {
         .sendForReservedTenant(
             42L,
             "lisa.simpson@example.org",
+            "Lisa Simpson",
             null,
             "https://app.oriso-dev.site/dpa-sign/single-use-token",
             LocalDateTime.parse("2026-12-18T03:04:17"));
