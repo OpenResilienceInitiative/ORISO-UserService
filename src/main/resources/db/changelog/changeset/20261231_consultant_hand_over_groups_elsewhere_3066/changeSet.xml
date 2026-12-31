@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+        http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.3.xsd">
+  <!-- ORISO-Frontend#3066: whether a counsellor's groups at another Träger's centre are handed over
+       when the account goes. Decided when the account is marked, because only then it is known
+       whether it goes on its own or with its centre or Träger. Null: not marked, or marked before
+       this column existed; such a group is handed over, never deleted. -->
+  <changeSet id="20261231-consultant-hand-over-groups-elsewhere-3066" author="oriso">
+    <preConditions onFail="MARK_RAN">
+      <tableExists tableName="consultant"/>
+      <not><columnExists tableName="consultant" columnName="hand_over_groups_elsewhere"/></not>
+    </preConditions>
+    <addColumn tableName="consultant">
+      <column name="hand_over_groups_elsewhere" type="BOOLEAN"/>
+    </addColumn>
+    <rollback>
+      <dropColumn tableName="consultant" columnName="hand_over_groups_elsewhere"/>
+    </rollback>
+  </changeSet>
+</databaseChangeLog>

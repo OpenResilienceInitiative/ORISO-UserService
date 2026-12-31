@@ -374,4 +374,5 @@
   <include file="db/changelog/changeset/20261225_call_decline_reply_fe2584/changeSet.xml"/>
   <include file="db/changelog/changeset/20261222_live_chat_end_setting_1366/changeSet.xml"/>
   <include file="db/changelog/changeset/20261223_live_chat_retention_carry_over_1366/changeSet.xml"/>
+  <include file="db/changelog/changeset/20261231_consultant_hand_over_groups_elsewhere_3066/changeSet.xml"/>
 </databaseChangeLog>

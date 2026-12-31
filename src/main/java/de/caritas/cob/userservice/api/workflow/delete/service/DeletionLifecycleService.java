@@ -135,6 +135,7 @@ public class DeletionLifecycleService {
     consultant.setDeletionPauseReason(null);
     consultant.setDeletionPausedBy(null);
     consultant.setDeletionPauseCreatedAt(null);
+    consultant.setHandOverGroupsElsewhere(null);
   }
 
   /** Cancels an asker deletion by clearing the complete lifecycle state. */

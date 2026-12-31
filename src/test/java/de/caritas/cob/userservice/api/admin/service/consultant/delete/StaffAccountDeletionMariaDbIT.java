@@ -39,12 +39,14 @@ import de.caritas.cob.userservice.api.model.Consultant;
 import de.caritas.cob.userservice.api.model.ConsultantAgency;
 import de.caritas.cob.userservice.api.model.ConsultantStatus;
 import de.caritas.cob.userservice.api.model.ConversationType;
+import de.caritas.cob.userservice.api.model.DeletionAuditLog;
 import de.caritas.cob.userservice.api.model.GroupChatParticipant;
 import de.caritas.cob.userservice.api.model.GroupChatParticipant.ParticipantRole;
 import de.caritas.cob.userservice.api.model.Session;
 import de.caritas.cob.userservice.api.model.SessionSupervisor;
 import de.caritas.cob.userservice.api.model.TeamDiscussionRoomCleanupTask;
 import de.caritas.cob.userservice.api.model.User;
+import de.caritas.cob.userservice.api.model.UserChat;
 import de.caritas.cob.userservice.api.picture.ConsultantPictureStore;
 import de.caritas.cob.userservice.api.port.out.CaseHandoverMatrixRepairTaskRepository;
 import de.caritas.cob.userservice.api.port.out.CaseHandoverRequestRepository;
@@ -55,6 +57,7 @@ import de.caritas.cob.userservice.api.port.out.ChatRepository;
 import de.caritas.cob.userservice.api.port.out.ConsultantAgencyRepository;
 import de.caritas.cob.userservice.api.port.out.ConsultantMobileTokenRepository;
 import de.caritas.cob.userservice.api.port.out.ConsultantRepository;
+import de.caritas.cob.userservice.api.port.out.DeletionAuditLogRepository;
 import de.caritas.cob.userservice.api.port.out.GroupChatMatrixCleanupTaskRepository;
 import de.caritas.cob.userservice.api.port.out.GroupChatParticipantRepository;
 import de.caritas.cob.userservice.api.port.out.SessionDataRepository;
@@ -63,6 +66,7 @@ import de.caritas.cob.userservice.api.port.out.SessionSupervisorRepository;
 import de.caritas.cob.userservice.api.port.out.SessionTopicRepository;
 import de.caritas.cob.userservice.api.port.out.TeamDiscussionRepository;
 import de.caritas.cob.userservice.api.port.out.TeamDiscussionRoomCleanupTaskRepository;
+import de.caritas.cob.userservice.api.port.out.UserChatRepository;
 import de.caritas.cob.userservice.api.port.out.UserRepository;
 import de.caritas.cob.userservice.api.service.CaseHandoverLogsService;
 import de.caritas.cob.userservice.api.service.CaseHandoverRetentionService;
@@ -71,6 +75,7 @@ import de.caritas.cob.userservice.api.service.adminlogs.AdminLogFilter;
 import de.caritas.cob.userservice.api.service.adminlogs.AdminLogPlaceNames;
 import de.caritas.cob.userservice.api.service.adminlogs.AdminLogReach;
 import de.caritas.cob.userservice.api.service.archive.PendingCircleDeletionService;
+import de.caritas.cob.userservice.api.service.archive.SessionDeleteService;
 import de.caritas.cob.userservice.api.service.chat.CircleTakeoverService;
 import de.caritas.cob.userservice.api.service.chat.GroupChatConsultantAccess;
 import de.caritas.cob.userservice.api.service.chat.GroupChatMatrixCleanupService;
@@ -94,7 +99,6 @@ import de.caritas.cob.userservice.api.service.notification.CircleTakeoverNotific
 import de.caritas.cob.userservice.api.service.session.AgencySilentMembershipService;
 import de.caritas.cob.userservice.api.service.session.SessionOwnershipService;
 import de.caritas.cob.userservice.api.service.teamdiscussion.TeamDiscussionRoomCleanupService;
-import de.caritas.cob.userservice.api.service.tenant.TenantDeletionFinishClient;
 import de.caritas.cob.userservice.api.tenant.TenantContext;
 import de.caritas.cob.userservice.api.workflow.delete.action.asker.DeleteMatrixAskerAction;
 import de.caritas.cob.userservice.api.workflow.delete.action.asker.DeleteSingleRoomAndSessionAction;
@@ -103,6 +107,8 @@ import de.caritas.cob.userservice.api.workflow.delete.action.consultant.DeleteDa
 import de.caritas.cob.userservice.api.workflow.delete.action.consultant.DetachCaseHandoverRequestsFromConsultantAction;
 import de.caritas.cob.userservice.api.workflow.delete.model.AskerDeletionWorkflowDTO;
 import de.caritas.cob.userservice.api.workflow.delete.model.ConsultantDeletionWorkflowDTO;
+import de.caritas.cob.userservice.api.workflow.delete.model.DeletionAuditOutcome;
+import de.caritas.cob.userservice.api.workflow.delete.model.DeletionAuditTargetType;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionLifecycleState;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionWorkflowError;
 import de.caritas.cob.userservice.api.workflow.delete.model.SessionDeletionWorkflowDTO;
@@ -143,6 +149,7 @@ import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.annotation.AnnotationTransactionAttributeSource;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
@@ -183,6 +190,8 @@ class StaffAccountDeletionMariaDbIT {
   @Autowired private CaseHandoverRequestRepository handovers;
   @Autowired private CaseHandoverMatrixRepairTaskRepository repairTasks;
   @Autowired private UserRepository users;
+  @Autowired private UserChatRepository userChats;
+  @Autowired private DeletionAuditLogRepository deletionLog;
   @Autowired private TeamDiscussionRoomCleanupTaskRepository roomTasks;
   @Autowired private GroupChatMatrixCleanupTaskRepository levelTasks;
   @Autowired private EntityManager entityManager;
@@ -407,8 +416,6 @@ class StaffAccountDeletionMariaDbIT {
       names = {"TAKEOVER_PROPOSED", "ALWAYS_DELETE"})
   void aCircleAtAnotherTraegersCentreIsHandedOver_andTheAccountCanGo(StaffCircleRule rule) {
     when(deletionSettings.circleRuleForStaffDeletion()).thenReturn(rule);
-    var tenantDeletions = mock(TenantDeletionFinishClient.class);
-    when(tenantDeletions.findTenantsMarkedForDeletion()).thenReturn(List.of(TENANT));
     long otherCentre = 2975L;
     long otherTenant = 8L;
     String room = "!group-2974:test";
@@ -464,30 +471,16 @@ class StaffAccountDeletionMariaDbIT {
             history,
             matrix,
             chatRooms);
-    var groups =
-        new GroupsAtOtherCentres(
-            chats,
-            chatAgencies,
-            consultantAgencies,
-            participants,
-            sessions,
-            users,
-            centreTenants,
-            deletionSettings,
-            takeover,
-            mock(CircleTakeoverNotificationService.class),
-            mock(GroupChatMatrixCleanupService.class),
-            new ConsultantPictureStore(consultants, null, null, entityManager, null),
-            transactionManager,
-            new GroupChatConsultantAccess(
-                participants,
-                mock(InternalGroupChatRecipientScopeResolver.class),
-                new MembersOnlyChatAccess(chats, participants)),
-            consultants,
-            tenantDeletions);
+    var groups = groupsAtOtherCentres(centreTenants, takeover);
     var errors = new ArrayList<DeletionWorkflowError>();
-    // As in the nightly run: the account is marked already.
-    transactions.executeWithoutResult(ignored -> due(A, NOW.minusMinutes(1), null));
+    // As in the nightly run: the account is marked already, here together with its Träger.
+    var decision = groups.decide(A, true);
+    assertThat(decision.ownGroups()).isEmpty();
+    transactions.executeWithoutResult(
+        ignored -> {
+          due(A, NOW.minusMinutes(1), null);
+          consultants.findById(A).orElseThrow().setHandOverGroupsElsewhere(decision.handsOver());
+        });
 
     var kept =
         groups.handOverOrKeep(
@@ -516,6 +509,120 @@ class StaffAccountDeletionMariaDbIT {
           Map.of("ids", List.of(systemUser, "group-chat-system-" + otherTenant)));
       sessionIds.remove(technicalId);
     }
+  }
+
+  /**
+   * ORISO-Frontend#3066: a circle left over from a purged centre must not hold the deletion of its
+   * owner's Träger for ever, nor go while somebody of another Träger may still belong to it.
+   */
+  @Test
+  void aCircleOfAPurgedCentreGoes_onceNothingOfAnotherTraegerIsLeftOrTheCentreIsOnRecord() {
+    Long circleId = circle(A);
+    var centreTenants = mock(CentreTenants.class);
+    when(centreTenants.of(any())).thenReturn(Map.of(AGENCY, CentreTenants.UNKNOWN));
+    var groups = groupsAtOtherCentres(centreTenants, mock(CircleTakeoverService.class));
+    var decision = groups.decide(A, true);
+    transactions.executeWithoutResult(
+        ignored -> {
+          due(A, NOW.minusMinutes(1), null);
+          consultants.findById(A).orElseThrow().setHandOverGroupsElsewhere(decision.handsOver());
+          takesPart(circleId, B, ParticipantRole.PARTICIPANT);
+        });
+    assertThat(keptOf(groups)).isEmpty();
+
+    session(B, "!other-2974:test");
+    jdbc.update(
+        "UPDATE user SET tenant_id = :tenant WHERE user_id = :id",
+        Map.of("tenant", OTHER_TENANT, "id", ASKER));
+    transactions.executeWithoutResult(
+        ignored ->
+            userChats.save(
+                UserChat.builder()
+                    .chat(chats.findById(circleId).orElseThrow())
+                    .user(users.findById(ASKER).orElseThrow())
+                    .build()));
+    try {
+      assertThat(keptOf(groups)).containsExactly(circleId);
+
+      deletionLog.save(
+          DeletionAuditLog.builder()
+              .actorRole("SYSTEM")
+              .targetType(DeletionAuditTargetType.AGENCY)
+              .targetId(String.valueOf(AGENCY))
+              .tenantId(TENANT)
+              .outcome(DeletionAuditOutcome.SCHEDULED)
+              .createDate(NOW)
+              .build());
+      assertThat(keptOf(groups)).isEmpty();
+    } finally {
+      jdbc.update("DELETE FROM user_chat WHERE chat_id = :id", Map.of("id", circleId));
+      jdbc.update(
+          "DELETE FROM deletion_audit_log WHERE target_id = :id",
+          Map.of("id", String.valueOf(AGENCY)));
+    }
+  }
+
+  /** Asked in the transaction of the marking, which sees what committed before it got the row. */
+  @Test
+  void theQuestionBeforeTheLockDoesNotFixWhatTheMarkingSees() {
+    circle(A);
+    var centreTenants = mock(CentreTenants.class);
+    var another = new TransactionTemplate(transactionManager);
+    another.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+    when(centreTenants.of(any()))
+        .thenAnswer(
+            call -> {
+              another.executeWithoutResult(ignored -> circle(A));
+              return Map.of(AGENCY, TENANT);
+            });
+    var groups = groupsAtOtherCentres(centreTenants, mock(CircleTakeoverService.class));
+
+    var seen =
+        transactions.execute(
+            ignored -> {
+              assertThat(groups.decide(A, true).ownGroups()).hasSize(1);
+              consultants.findPictureOwnerForUpdate(A).orElseThrow();
+              return chats.findByChatOwnerId(A).size();
+            });
+
+    assertThat(seen).isEqualTo(2);
+  }
+
+  private List<Long> keptOf(GroupsAtOtherCentres groups) {
+    return groups
+        .handOverOrKeep(
+            chats.findByChatOwnerId(A),
+            consultants.findById(A).orElseThrow(),
+            () -> true,
+            new ArrayList<>())
+        .stream()
+        .map(Chat::getId)
+        .toList();
+  }
+
+  private GroupsAtOtherCentres groupsAtOtherCentres(
+      CentreTenants centreTenants, CircleTakeoverService takeover) {
+    return new GroupsAtOtherCentres(
+        chats,
+        chatAgencies,
+        consultantAgencies,
+        participants,
+        sessions,
+        users,
+        centreTenants,
+        deletionSettings,
+        takeover,
+        mock(CircleTakeoverNotificationService.class),
+        mock(GroupChatMatrixCleanupService.class),
+        new ConsultantPictureStore(consultants, null, null, entityManager, null),
+        transactionManager,
+        new GroupChatConsultantAccess(
+            participants,
+            mock(InternalGroupChatRecipientScopeResolver.class),
+            new MembersOnlyChatAccess(chats, participants)),
+        consultants,
+        new GoneCentreTies(consultants, consultantAgencies, userChats, deletionLog),
+        mock(MatrixIdentifierRedactor.class));
   }
 
   /** The team chat passes to the other Träger by a transfer of primary ownership. */
@@ -1065,7 +1172,14 @@ class StaffAccountDeletionMariaDbIT {
         .deleteChatRecords(any());
     var deleteChats =
         new DeleteChatAction(
-            chats, chatRooms, matrix, records, mock(GroupMatrixLifecycleCleanup.class));
+            chats,
+            chatRooms,
+            matrix,
+            records,
+            mock(GroupMatrixLifecycleCleanup.class),
+            sessions,
+            mock(SessionDeleteService.class),
+            transactionManager);
     when(matrix.purgeRoom(SIDE_ROOM)).thenReturn(false, true);
 
     var firstRun = workflowOf(A);

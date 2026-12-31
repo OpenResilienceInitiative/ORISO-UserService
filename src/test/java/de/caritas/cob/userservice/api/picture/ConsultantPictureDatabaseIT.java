@@ -139,6 +139,10 @@ class ConsultantPictureDatabaseIT {
     when(caller.getTenantId()).thenReturn(1L);
     when(caller.getUserId()).thenReturn("synthetic-admin");
     when(caller.getGrantedAuthorities()).thenReturn(Set.of(USER_ADMIN, CONSULTANT_UPDATE));
+    when(groupsAtOtherCentres.decide(any(), anyBoolean()))
+        .thenReturn(
+            new de.caritas.cob.userservice.api.admin.service.consultant.delete.GroupsAtOtherCentres
+                .Decision(false, Set.of()));
   }
 
   @AfterEach

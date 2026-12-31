@@ -302,6 +302,14 @@ public class Consultant implements TenantAware, NotificationsAware {
   @Column(name = "deletion_immediate", nullable = false)
   private boolean deletionImmediate;
 
+  /**
+   * Whether the groups at another Träger's centre are handed over when this account goes, decided
+   * when it was marked for deletion (ORISO-Frontend#3066). Null: not marked, or marked before this
+   * was recorded.
+   */
+  @Column(name = "hand_over_groups_elsewhere")
+  private Boolean handOverGroupsElsewhere;
+
   /** The Matrix account of an account deleted at once is out of every room already. */
   @org.hibernate.annotations.ColumnDefault("false")
   @Column(name = "matrix_account_closed", nullable = false)

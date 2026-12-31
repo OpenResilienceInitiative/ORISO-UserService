@@ -4,8 +4,11 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.same;
 import static org.mockito.Mockito.inOrder;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -19,6 +22,7 @@ import de.caritas.cob.userservice.api.adapters.web.dto.ConsultantDTO;
 import de.caritas.cob.userservice.api.adapters.web.dto.CreateConsultantDTO;
 import de.caritas.cob.userservice.api.admin.service.consultant.create.CreateConsultantSaga;
 import de.caritas.cob.userservice.api.admin.service.consultant.delete.ConsultantPreDeletionService;
+import de.caritas.cob.userservice.api.admin.service.consultant.delete.GroupsAtOtherCentres.Decision;
 import de.caritas.cob.userservice.api.admin.service.consultant.delete.StaffCircleService;
 import de.caritas.cob.userservice.api.admin.service.consultant.update.ConsultantUpdateService;
 import de.caritas.cob.userservice.api.exception.httpresponses.NotFoundException;
@@ -38,6 +42,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
@@ -57,6 +62,13 @@ public class ConsultantAdminServiceTest {
   @Mock
   private de.caritas.cob.userservice.api.admin.service.consultant.delete.GroupsAtOtherCentres
       groupsAtOtherCentres;
+
+  @BeforeEach
+  void groupsElsewhere() {
+    lenient()
+        .when(groupsAtOtherCentres.decide(any(), anyBoolean()))
+        .thenReturn(new Decision(false, Set.of()));
+  }
 
   @Mock private ConsultantRepository consultantRepository;
   @Mock private de.caritas.cob.userservice.api.picture.ConsultantPictureStore pictureStore;
@@ -621,10 +633,12 @@ public class ConsultantAdminServiceTest {
 
     var order =
         inOrder(
+            groupsAtOtherCentres,
             staffCircleService,
             consultantPreDeletionService,
             deletionLifecycleService,
             consultantRepository);
+    order.verify(groupsAtOtherCentres).decide("c-1", false);
     order.verify(staffCircleService).prepare("c-1", rule, List.of());
     // The open cases are checked before anything happens in Matrix.
     order.verify(consultantPreDeletionService).performPreDeletionSteps(any(), any(), any());
@@ -661,6 +675,45 @@ public class ConsultantAdminServiceTest {
     consultantAdminService.markConsultantForDeletionWithoutDecision("c-1", false);
 
     verify(deletionLifecycleService).beginConsultantDeletion(consultant, "admin-1");
+  }
+
+  /**
+   * ORISO-Frontend#3066: a counsellor's groups at another Träger's centre survive the deletion of
+   * the Träger or centre, whatever the setting says about one account's deletion. The question goes
+   * to another service, so it is asked before the row is locked.
+   */
+  @Test
+  void markConsultantForDeletion_Should_askAboutTheGroupsElsewhere_BeforeTheRowIsLocked() {
+    var decision = new Decision(true, Set.of(4L));
+    var session = givenACaseWithSupervisionRooms();
+    when(groupsAtOtherCentres.decide("c-1", true)).thenReturn(decision);
+    when(groupsAtOtherCentres.keepsTechnicalSession(any(), any(), any())).thenReturn(true);
+
+    consultantAdminService.markConsultantForDeletion("c-1", true);
+
+    var saved = org.mockito.ArgumentCaptor.forClass(Consultant.class);
+    var order = inOrder(groupsAtOtherCentres, pictureStore, consultantRepository);
+    order.verify(groupsAtOtherCentres).decide("c-1", true);
+    order.verify(pictureStore).lockActiveConsultant("c-1");
+    order.verify(groupsAtOtherCentres).keepsTechnicalSession(eq(session), any(), same(decision));
+    order.verify(consultantRepository).save(saved.capture());
+    order.verifyNoMoreInteractions();
+    assertThat(saved.getValue().getHandOverGroupsElsewhere()).isTrue();
+    verify(sessionRepository, never()).delete(session);
+  }
+
+  @Test
+  void markConsultantForDeletionWithoutDecision_Should_recordThatTheAccountGoesOnItsOwn() {
+    var consultant = new Consultant();
+    consultant.setId("c-1");
+    when(staffCircleService.lockForDeletionWithoutDecision("c-1")).thenReturn(consultant);
+
+    consultantAdminService.markConsultantForDeletionWithoutDecision("c-1", false);
+
+    var order = inOrder(groupsAtOtherCentres, staffCircleService);
+    order.verify(groupsAtOtherCentres).decide("c-1", false);
+    order.verify(staffCircleService).lockForDeletionWithoutDecision("c-1");
+    assertThat(consultant.getHandOverGroupsElsewhere()).isFalse();
   }
 
   /** The purge cannot be undone: it is only written down here and runs once this has committed. */

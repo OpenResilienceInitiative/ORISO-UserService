@@ -12,6 +12,7 @@ import static org.hamcrest.Matchers.notNullValue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -23,12 +24,17 @@ import de.caritas.cob.userservice.api.adapters.matrix.MatrixSynapseService;
 import de.caritas.cob.userservice.api.model.Chat;
 import de.caritas.cob.userservice.api.model.ChatMatrixRoom;
 import de.caritas.cob.userservice.api.model.Consultant;
+import de.caritas.cob.userservice.api.model.Session;
+import de.caritas.cob.userservice.api.model.User;
 import de.caritas.cob.userservice.api.port.out.ChatMatrixRoomRepository;
 import de.caritas.cob.userservice.api.port.out.ChatRepository;
+import de.caritas.cob.userservice.api.port.out.SessionRepository;
+import de.caritas.cob.userservice.api.service.archive.SessionDeleteService;
 import de.caritas.cob.userservice.api.workflow.delete.model.ConsultantDeletionWorkflowDTO;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionWorkflowError;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 import java.util.stream.Collectors;
 import org.jeasy.random.EasyRandom;
 import org.junit.jupiter.api.BeforeEach;
@@ -37,6 +43,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.transaction.PlatformTransactionManager;
 
 @ExtendWith(MockitoExtension.class)
 public class DeleteChatActionTest {
@@ -54,6 +61,12 @@ public class DeleteChatActionTest {
   @Mock private MatrixSynapseService matrixSynapseService;
 
   @Mock private de.caritas.cob.userservice.api.service.ChatService chatService;
+
+  @Mock private SessionRepository sessionRepository;
+
+  @Mock private SessionDeleteService sessionDeleteService;
+
+  @Mock private PlatformTransactionManager transactionManager;
 
   @BeforeEach
   public void setup() {
@@ -86,6 +99,81 @@ public class DeleteChatActionTest {
     verify(matrixSynapseService, never()).purgeRoom(chats.get(0).getMatrixRoomId());
     verify(chatService, never()).deleteChatRecords(chats.get(0));
     verify(chatService).deleteChatRecords(chats.get(1));
+  }
+
+  /**
+   * ORISO-Frontend#3066: the technical session stayed at marking, because the group was to be
+   * handed over. It turned out to be nobody else's, and nothing else would delete the session.
+   */
+  @Test
+  public void execute_Should_deleteTheTechnicalSessionWithItsGroup() {
+    var chat = groupChat("!group:oriso");
+    var technical = sessionOf("group-chat-system-1");
+    when(sessionRepository.findByMatrixRoomId("!group:oriso")).thenReturn(Optional.of(technical));
+
+    var workflowDTO = new ConsultantDeletionWorkflowDTO(new Consultant(), new ArrayList<>());
+    this.deleteChatAction.execute(workflowDTO);
+
+    var order = inOrder(transactionManager, chatService, sessionDeleteService);
+    order.verify(transactionManager).getTransaction(any());
+    order.verify(chatService).deleteChatRecords(chat);
+    order.verify(sessionDeleteService).deleteTechnicalSession(technical);
+    order.verify(transactionManager).commit(any());
+    assertThat(workflowDTO.getDeletionWorkflowErrors(), hasSize(0));
+  }
+
+  @Test
+  public void execute_Should_keepTheGroupForTheNextRun_When_itsTechnicalSessionCannotBeDeleted() {
+    groupChat("!group:oriso");
+    var technical = sessionOf("group-chat-system-1");
+    when(sessionRepository.findByMatrixRoomId("!group:oriso")).thenReturn(Optional.of(technical));
+    doThrow(new IllegalStateException("step failed"))
+        .when(sessionDeleteService)
+        .deleteTechnicalSession(technical);
+
+    var workflowDTO = new ConsultantDeletionWorkflowDTO(new Consultant(), new ArrayList<>());
+    this.deleteChatAction.execute(workflowDTO);
+
+    verify(transactionManager).rollback(any());
+    verify(transactionManager, never()).commit(any());
+    assertThat(workflowDTO.getDeletionWorkflowErrors(), hasSize(1));
+  }
+
+  /** The case of a members-only chat is closed with the chat, and a real case is never touched. */
+  @Test
+  public void execute_Should_leaveEveryOtherSessionAlone() {
+    var chat = groupChat("!group:oriso");
+    var asker = sessionOf("asker");
+    when(sessionRepository.findByMatrixRoomId("!group:oriso")).thenReturn(Optional.of(asker));
+
+    this.deleteChatAction.execute(
+        new ConsultantDeletionWorkflowDTO(new Consultant(), new ArrayList<>()));
+    chat.setMembersOnly(true);
+    asker.getUser().setUserId("group-chat-system-1");
+    this.deleteChatAction.execute(
+        new ConsultantDeletionWorkflowDTO(new Consultant(), new ArrayList<>()));
+
+    verifyNoInteractions(sessionDeleteService);
+    verify(chatService, times(2)).deleteChatRecords(chat);
+  }
+
+  private Chat groupChat(String room) {
+    var chat = new Chat();
+    chat.setId(3L);
+    chat.setMatrixRoomId(room);
+    var owner = new Consultant();
+    owner.setId("owner");
+    chat.setChatOwner(owner);
+    when(this.chatRepository.findByChatOwner(any())).thenReturn(List.of(chat));
+    return chat;
+  }
+
+  private static Session sessionOf(String userId) {
+    var user = new User();
+    user.setUserId(userId);
+    var session = new Session();
+    session.setUser(user);
+    return session;
   }
 
   @Test

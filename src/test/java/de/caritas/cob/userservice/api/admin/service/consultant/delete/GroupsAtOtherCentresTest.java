@@ -8,14 +8,17 @@ import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import de.caritas.cob.userservice.api.adapters.matrix.MatrixIdentifierRedactor;
 import de.caritas.cob.userservice.api.admin.service.agency.CentreTenants;
 import de.caritas.cob.userservice.api.model.Chat;
 import de.caritas.cob.userservice.api.model.Consultant;
 import de.caritas.cob.userservice.api.model.ConsultantAgency;
 import de.caritas.cob.userservice.api.model.ConversationType;
+import de.caritas.cob.userservice.api.model.DeletionAuditLog;
 import de.caritas.cob.userservice.api.model.GroupChatParticipant;
 import de.caritas.cob.userservice.api.model.GroupChatParticipant.ParticipantRole;
 import de.caritas.cob.userservice.api.model.Session;
@@ -26,8 +29,10 @@ import de.caritas.cob.userservice.api.port.out.ChatAgencyRow;
 import de.caritas.cob.userservice.api.port.out.ChatRepository;
 import de.caritas.cob.userservice.api.port.out.ConsultantAgencyRepository;
 import de.caritas.cob.userservice.api.port.out.ConsultantRepository;
+import de.caritas.cob.userservice.api.port.out.DeletionAuditLogRepository;
 import de.caritas.cob.userservice.api.port.out.GroupChatParticipantRepository;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
+import de.caritas.cob.userservice.api.port.out.UserChatRepository;
 import de.caritas.cob.userservice.api.port.out.UserRepository;
 import de.caritas.cob.userservice.api.service.chat.CircleTakeoverService;
 import de.caritas.cob.userservice.api.service.chat.GroupChatConsultantAccess;
@@ -38,23 +43,31 @@ import de.caritas.cob.userservice.api.service.chat.MembersOnlyChatAccess;
 import de.caritas.cob.userservice.api.service.deletionsettings.DeletionSettingsService;
 import de.caritas.cob.userservice.api.service.deletionsettings.StaffCircleRule;
 import de.caritas.cob.userservice.api.service.notification.CircleTakeoverNotificationService;
-import de.caritas.cob.userservice.api.service.tenant.TenantDeletionFinishClient;
 import de.caritas.cob.userservice.api.tenant.TenantContext;
+import de.caritas.cob.userservice.api.workflow.delete.model.DeletionAuditTargetType;
+import de.caritas.cob.userservice.api.workflow.delete.model.DeletionLifecycleState;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionWorkflowError;
+import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.dao.QueryTimeoutException;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.SimpleTransactionStatus;
 
 /** ORISO-Frontend#3066: a group at a centre of Träger 2, owned by a counsellor of Träger 1. */
+@ExtendWith(OutputCaptureExtension.class)
 class GroupsAtOtherCentresTest {
 
   private static final Long CHAT = 3L;
@@ -79,8 +92,11 @@ class GroupsAtOtherCentresTest {
   private final InternalGroupChatRecipientScopeResolver scopes =
       mock(InternalGroupChatRecipientScopeResolver.class);
   private final ConsultantRepository consultants = mock(ConsultantRepository.class);
-  private final TenantDeletionFinishClient tenantDeletions = mock(TenantDeletionFinishClient.class);
+  private final UserChatRepository adviceSeekers = mock(UserChatRepository.class);
+  private final DeletionAuditLogRepository deletionLog = mock(DeletionAuditLogRepository.class);
+  private final MatrixIdentifierRedactor redactor = mock(MatrixIdentifierRedactor.class);
   private final List<GroupChatParticipant> roster = new ArrayList<>();
+  private final List<Consultant> members = new ArrayList<>();
 
   private final GroupsAtOtherCentres groups =
       new GroupsAtOtherCentres(
@@ -99,7 +115,8 @@ class GroupsAtOtherCentresTest {
           transactions,
           new GroupChatConsultantAccess(rosters, scopes, new MembersOnlyChatAccess(chats, rosters)),
           consultants,
-          tenantDeletions);
+          new GoneCentreTies(consultants, staff, adviceSeekers, deletionLog),
+          redactor);
 
   private final Consultant leaving = consultant("leaving", 1L);
   private final Consultant colleague = consultant("colleague", 2L);
@@ -117,6 +134,8 @@ class GroupsAtOtherCentresTest {
     when(rows.lockActiveConsultant("colleague")).thenReturn(colleague);
     when(chats.findByIdForUpdate(CHAT)).thenReturn(Optional.of(chat));
     when(takeover.takeOver(CHAT, leaving, "colleague")).thenReturn(chat);
+    when(redactor.scrub(any()))
+        .thenAnswer(call -> ((String) call.getArgument(0)).replace("@anna:oriso", "mx#1"));
   }
 
   @AfterEach
@@ -156,42 +175,150 @@ class GroupsAtOtherCentresTest {
 
     verify(takeover, never()).takeOver(anyLong(), any(), anyString());
     assertThat(errors).extracting("identifier").containsExactly("3");
+    assertThat(reason()).contains("nobody eligible");
   }
 
   @Test
-  void itIsKeptAndReported_When_theTakeoverFails() {
+  void itIsKeptAndReported_When_theTakeoverFails(CapturedOutput output) {
     atCentre(colleague);
     member(colleague, ParticipantRole.PARTICIPANT);
     when(takeover.takeOver(CHAT, leaving, "colleague"))
-        .thenThrow(new IllegalStateException("Synapse down"));
+        .thenThrow(new IllegalStateException("Synapse refused @anna:oriso"));
 
     assertThat(handOver()).containsExactly(chat);
 
-    assertThat(errors).hasSize(1);
+    assertThat(reason()).contains("handing it over failed");
+    // The log says why, without the Matrix account, which names a person.
+    assertThat(output).contains("Synapse refused mx#1").doesNotContain("@anna:oriso");
   }
 
   @Test
-  void itIsKeptAndReported_When_theCentreIsNotKnown() {
-    when(centreTenants.of(any())).thenReturn(Map.of(CENTRE, CentreTenants.UNKNOWN));
+  void itIsKeptAndReported_When_theCentresCannotBeLookedUp(CapturedOutput output) {
+    when(centreTenants.of(any())).thenThrow(new IllegalStateException("AgencyService down"));
 
     assertThat(handOver()).containsExactly(chat);
 
-    assertThat(errors).hasSize(1);
+    assertThat(reason()).contains("Unable to look up the centres");
+    assertThat(output).contains("AgencyService down");
+  }
+
+  /** The Träger's deletion waited for ever for somebody to take such a group over. */
+  @ParameterizedTest
+  @EnumSource(StaffCircleRule.class)
+  void aGroupWhoseCentreIsGoneGoesWithItsOwner_When_nobodyOfAnotherTraegerBelongsToIt(
+      StaffCircleRule rule) {
+    when(settings.circleRuleForStaffDeletion()).thenReturn(rule);
+    goesWithItsUnit();
+    centreIsGone();
+    member(consultant("own-colleague", 1L), ParticipantRole.PARTICIPANT);
+    when(adviceSeekers.findTenantIdsOfAdviceSeekers(CHAT)).thenReturn(Set.of(1L));
+
+    assertThat(handOver()).isEmpty();
+
+    verify(takeover, never()).takeOver(anyLong(), any(), anyString());
+    assertThat(errors).isEmpty();
   }
 
   @Test
-  void itIsKeptAndReported_When_theCentresCannotBeLookedUp() {
+  void aGroupWhoseCentreIsGoneGoesToAMemberFromAnotherTraeger() {
+    centreIsGone();
+    member(consultant("own-colleague", 1L), ParticipantRole.CO_MODERATOR);
+    member(colleague, ParticipantRole.PARTICIPANT);
+
+    assertThat(handOver()).isEmpty();
+
+    verify(takeover).takeOver(CHAT, leaving, "colleague");
+    assertThat(errors).isEmpty();
+  }
+
+  @Test
+  void aGroupWhoseCentreIsGoneStays_whileAMemberOfAnotherTraegerCannotTakeItOver(
+      CapturedOutput output) {
+    centreIsGone();
+    onRecordAsCentreOf(1L);
+    colleague.setDeleteDate(LocalDateTime.now());
+    member(colleague, ParticipantRole.PARTICIPANT);
+
+    assertThat(handOver()).containsExactly(chat);
+
+    assertThat(reason()).contains("its centre is gone");
+    assertThat(output).contains("Group chat 3 stays with counsellor leaving");
+  }
+
+  /** Two owners who both go must not wait for each other. */
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void aMemberWhoseOwnDeletionIsFinalDoesNotHoldAGroupWithoutCentre(boolean deletedAtOnce) {
+    centreIsGone();
+    colleague.setDeleteDate(LocalDateTime.now());
+    colleague.setDeletionImmediate(deletedAtOnce);
+    colleague.setDeletionLifecycleState(
+        deletedAtOnce
+            ? DeletionLifecycleState.PENDING_DELETION
+            : DeletionLifecycleState.HARD_DELETE_PARTIAL_FAILURE);
+    member(colleague, ParticipantRole.PARTICIPANT);
+
+    assertThat(handOver()).isEmpty();
+
+    assertThat(errors).isEmpty();
+  }
+
+  /** Not proven to be the own Träger's, so nothing is destroyed, and the log says what helps. */
+  @Test
+  void aGroupWhoseCentreIsNotOnRecordStays_whileAdviceSeekersOfAnotherTraegerTakePart(
+      CapturedOutput output) {
+    centreIsGone();
+    when(adviceSeekers.findTenantIdsOfAdviceSeekers(CHAT)).thenReturn(Set.of(1L, 2L));
+
+    assertThat(handOver()).containsExactly(chat);
+    assertThat(reason()).contains("not on record");
+    assertThat(output)
+        .contains("POST /users/deletion-audit-logs")
+        .contains("tenantId 1")
+        .contains("POST /useradmin/agencies/<id>/deletion");
+
+    // Contradicting entries prove nothing.
+    onRecordAsCentreOf(1L, 2L);
+    assertThat(handOver()).containsExactly(chat);
+
+    onRecordAsCentreOf(1L);
+    assertThat(handOver()).isEmpty();
+  }
+
+  /** AgencyService may merely not show the centre: its own counsellors still work there. */
+  @Test
+  void aGroupStays_When_counsellorsOfAnotherTraegerStillWorkAtTheUnknownCentre() {
+    centreIsGone();
+    atCentre(colleague);
+
+    assertThat(handOver()).containsExactly(chat);
+    assertThat(reason()).contains("not on record");
+
+    onRecordAsCentreOf(1L);
+    assertThat(handOver()).isEmpty();
+  }
+
+  @Test
+  void theReasonsForKeepingAGroupDiffer() {
+    var reasons = new ArrayList<String>();
+    handOver();
+    reasons.add(reason());
+    centreIsGone();
+    when(adviceSeekers.findTenantIdsOfAdviceSeekers(CHAT)).thenReturn(Set.of(2L));
+    handOver();
+    reasons.add(reason());
     when(centreTenants.of(any())).thenThrow(new IllegalStateException("down"));
+    handOver();
+    reasons.add(reason());
 
-    assertThat(handOver()).containsExactly(chat);
-
-    assertThat(errors).hasSize(1);
+    assertThat(reasons).doesNotHaveDuplicates().hasSize(3);
   }
 
+  /** One counsellor's deletion under "delete with account" takes the groups along. */
   @Test
   void deleteWithAccountKeepsTodaysBehaviour() {
     alwaysDelete();
-    when(tenantDeletions.findTenantsMarkedForDeletion()).thenReturn(List.of(9L));
+    leaving.setHandOverGroupsElsewhere(groups.decide("leaving", false).handsOver());
     atCentre(colleague);
     member(colleague, ParticipantRole.PARTICIPANT);
 
@@ -202,7 +329,7 @@ class GroupsAtOtherCentresTest {
     assertThat(errors).isEmpty();
   }
 
-  /** An admin who deleted the account in the dialog chose to delete the groups. */
+  /** Marked before the decision was recorded, by an admin who chose in the dialog. */
   @Test
   void aChoiceMadeInTheDeleteDialogIsNotQuestioned() {
     alwaysDelete();
@@ -210,15 +337,26 @@ class GroupsAtOtherCentresTest {
 
     assertThat(handOver()).isEmpty();
 
-    verify(tenantDeletions, never()).findTenantsMarkedForDeletion();
     assertThat(errors).isEmpty();
   }
 
-  /** Deleting a whole Träger is no choice to delete the groups of another Träger's centre. */
+  /** Nothing says whether the account went on its own: the group is not destroyed. */
   @Test
-  void aTraegerDeletionHandsItOver_alsoUnderDeleteWithAccount() {
+  void anAccountMarkedBeforeTheDecisionWasRecordedHandsItsGroupsOver() {
     alwaysDelete();
-    when(tenantDeletions.findTenantsMarkedForDeletion()).thenReturn(List.of(1L));
+    atCentre(colleague);
+    member(colleague, ParticipantRole.PARTICIPANT);
+
+    assertThat(handOver()).isEmpty();
+
+    verify(takeover).takeOver(CHAT, leaving, "colleague");
+  }
+
+  /** Deleting a Träger or a centre is no choice to delete the groups of another Träger. */
+  @Test
+  void anAccountThatGoesWithItsUnitHandsItOver_alsoUnderDeleteWithAccount() {
+    alwaysDelete();
+    goesWithItsUnit();
     atCentre(colleague);
     member(colleague, ParticipantRole.PARTICIPANT);
 
@@ -229,34 +367,19 @@ class GroupsAtOtherCentresTest {
   }
 
   @Test
-  void aTraegerDeletionKeepsItUnderDeleteWithAccount_When_nobodyCanTakeItOver() {
+  void anAccountThatGoesWithItsUnitKeepsIt_When_nobodyCanTakeItOver() {
     alwaysDelete();
-    when(tenantDeletions.findTenantsMarkedForDeletion()).thenReturn(List.of(1L));
+    goesWithItsUnit();
 
     assertThat(handOver()).containsExactly(chat);
 
     assertThat(errors).extracting("identifier").containsExactly("3");
   }
 
-  /** Unknown whether the Träger goes: nothing of another Träger is deleted, nor given away. */
   @Test
-  void itIsKeptAndReported_When_aTraegerDeletionCannotBeRuledOut() {
+  void aGroupOfTheOwnTraegerStillGoes_When_theUnitIsDeletedUnderDeleteWithAccount() {
     alwaysDelete();
-    when(tenantDeletions.findTenantsMarkedForDeletion())
-        .thenThrow(new IllegalStateException("TenantService down"));
-    atCentre(colleague);
-    member(colleague, ParticipantRole.PARTICIPANT);
-
-    assertThat(handOver()).containsExactly(chat);
-
-    verify(takeover, never()).takeOver(anyLong(), any(), anyString());
-    assertThat(errors).extracting("identifier").containsExactly("3");
-  }
-
-  @Test
-  void aGroupOfTheOwnTraegerStillGoes_When_theTraegerIsDeletedUnderDeleteWithAccount() {
-    alwaysDelete();
-    when(tenantDeletions.findTenantsMarkedForDeletion()).thenReturn(List.of(1L));
+    goesWithItsUnit();
     when(centreTenants.of(any())).thenReturn(Map.of(CENTRE, 1L));
 
     assertThat(handOver()).isEmpty();
@@ -264,20 +387,59 @@ class GroupsAtOtherCentresTest {
     assertThat(errors).isEmpty();
   }
 
+  /** The setting may change between the marking and the hard deletion; the decision does not. */
   @Test
-  void underDeleteWithAccount_theTechnicalSessionStaysAtMarking_onlyWhileTheTraegerGoes() {
+  void theDecisionTakenAtMarkingStands_When_theSettingChangesLater() {
+    ownsTheChat();
     alwaysDelete();
+    leaving.setHandOverGroupsElsewhere(groups.decide("leaving", false).handsOver());
+    when(settings.circleRuleForStaffDeletion()).thenReturn(StaffCircleRule.TAKEOVER_PROPOSED);
+
+    assertThat(handOver()).isEmpty();
+
+    verify(takeover, never()).takeOver(anyLong(), any(), anyString());
+    assertThat(errors).isEmpty();
+  }
+
+  @Test
+  void underDeleteWithAccount_theTechnicalSessionStaysAtMarking_onlyWhenTheUnitGoes() {
+    alwaysDelete();
+    ownsTheChat();
     var technical = technicalSession();
 
-    when(tenantDeletions.findTenantsMarkedForDeletion()).thenReturn(List.of(1L));
-    assertThat(groups.keepsTechnicalSession(technical, leaving)).isTrue();
-
-    when(tenantDeletions.findTenantsMarkedForDeletion()).thenReturn(List.of());
-    assertThat(groups.keepsTechnicalSession(technical, leaving)).isFalse();
+    assertThat(groups.keepsTechnicalSession(technical, leaving, groups.decide("leaving", true)))
+        .isTrue();
+    assertThat(groups.keepsTechnicalSession(technical, leaving, groups.decide("leaving", false)))
+        .isFalse();
   }
 
   private void alwaysDelete() {
     when(settings.circleRuleForStaffDeletion()).thenReturn(StaffCircleRule.ALWAYS_DELETE);
+  }
+
+  /** Marked together with its centre or Träger. */
+  private void goesWithItsUnit() {
+    leaving.setHandOverGroupsElsewhere(groups.decide("leaving", true).handsOver());
+  }
+
+  private void ownsTheChat() {
+    when(chats.findByChatOwnerId("leaving")).thenReturn(List.of(chat));
+  }
+
+  private void centreIsGone() {
+    when(centreTenants.of(any())).thenReturn(Map.of(CENTRE, CentreTenants.UNKNOWN));
+  }
+
+  private void onRecordAsCentreOf(Long... tenants) {
+    when(deletionLog.findByTargetTypeAndTargetIdIn(DeletionAuditTargetType.AGENCY, List.of("7")))
+        .thenReturn(
+            java.util.Arrays.stream(tenants)
+                .map(tenant -> DeletionAuditLog.builder().targetId("7").tenantId(tenant).build())
+                .toList());
+  }
+
+  private String reason() {
+    return errors.getLast().getReason();
   }
 
   @Test
@@ -291,12 +453,60 @@ class GroupsAtOtherCentresTest {
 
   @Test
   void theTechnicalSessionStaysAtMarking_onlyForAGroupElsewhere() {
+    ownsTheChat();
     var technical = technicalSession();
 
-    assertThat(groups.keepsTechnicalSession(technical, leaving)).isTrue();
+    assertThat(groups.keepsTechnicalSession(technical, leaving, groups.decide("leaving", true)))
+        .isTrue();
 
     when(centreTenants.of(any())).thenReturn(Map.of(CENTRE, 1L));
-    assertThat(groups.keepsTechnicalSession(technical, leaving)).isFalse();
+    assertThat(groups.keepsTechnicalSession(technical, leaving, groups.decide("leaving", true)))
+        .isFalse();
+  }
+
+  /** No centre of another Träger, so no takeover: the session goes with the marking, as before. */
+  @Test
+  void theTechnicalSessionOfAGroupWithoutCentreGoesAtMarking() {
+    ownsTheChat();
+    when(chatCentres.findAgencyIdsByChatIds(List.of(CHAT))).thenReturn(List.of());
+
+    assertThat(
+            groups.keepsTechnicalSession(
+                technicalSession(), leaving, groups.decide("leaving", true)))
+        .isFalse();
+  }
+
+  @Test
+  void inDoubtTheTechnicalSessionStaysAtMarking(CapturedOutput output) {
+    ownsTheChat();
+    var technical = technicalSession();
+    when(centreTenants.of(any())).thenThrow(new IllegalStateException("AgencyService down"));
+
+    assertThat(groups.keepsTechnicalSession(technical, leaving, groups.decide("leaving", true)))
+        .isTrue();
+    assertThat(output).contains("AgencyService down");
+
+    // Created between the question and the lock: nothing was asked about it.
+    when(chats.findByChatOwnerId("leaving")).thenReturn(List.of());
+    assertThat(groups.keepsTechnicalSession(technical, leaving, groups.decide("leaving", true)))
+        .isTrue();
+  }
+
+  /** The answer is asked for before the row is locked, and once for all groups of the account. */
+  @Test
+  void theCentresOfAllGroupsAreAskedForOnce() {
+    var second = circle();
+    second.setId(4L);
+    when(chats.findByChatOwnerId("leaving")).thenReturn(List.of(chat, second));
+    when(chatCentres.findAgencyIdsByChatIds(List.of(CHAT, 4L)))
+        .thenReturn(List.of(new ChatAgencyRow(CHAT, CENTRE), new ChatAgencyRow(4L, 8L)));
+    when(centreTenants.of(any())).thenReturn(Map.of(CENTRE, 2L, 8L, 1L));
+
+    var decision = groups.decide("leaving", true);
+
+    assertThat(decision.ownGroups()).containsExactly(4L);
+    groups.keepsTechnicalSession(technicalSession(), leaving, decision);
+    verify(centreTenants, times(1)).of(any());
   }
 
   @Test
@@ -425,7 +635,10 @@ class GroupsAtOtherCentresTest {
         .thenReturn(Optional.of(row));
     lenient()
         .when(consultants.findByIdAndDeleteDateIsNull(consultant.getId()))
-        .thenReturn(Optional.of(consultant));
+        .thenReturn(
+            consultant.getDeleteDate() == null ? Optional.of(consultant) : Optional.empty());
+    members.add(consultant);
+    lenient().when(consultants.findAllById(any())).thenReturn(members);
   }
 
   private List<Chat> handOver() {
