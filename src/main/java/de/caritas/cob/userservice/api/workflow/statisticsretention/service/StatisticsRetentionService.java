@@ -7,6 +7,8 @@ import de.caritas.cob.userservice.api.port.out.ConsultantMessageStatRepository;
 import de.caritas.cob.userservice.api.port.out.StatisticsSettingChangeRepository;
 import java.time.Clock;
 import java.time.LocalDateTime;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
 import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -76,7 +78,10 @@ public class StatisticsRetentionService {
     if (messageCountRetentionDays <= 0 || batchSize <= 0) {
       return;
     }
-    var cutoff = now.minusDays(messageCountRetentionDays);
+    // consultant_message_stat.sent_date is written server-local; the other statistics are UTC.
+    var cutoff =
+        LocalDateTime.ofInstant(now.toInstant(ZoneOffset.UTC), ZoneId.systemDefault())
+            .minusDays(messageCountRetentionDays);
     long purged = 0;
     int deleted;
     do {

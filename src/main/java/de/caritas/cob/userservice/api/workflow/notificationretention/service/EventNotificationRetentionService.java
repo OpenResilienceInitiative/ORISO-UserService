@@ -2,6 +2,7 @@ package de.caritas.cob.userservice.api.workflow.notificationretention.service;
 
 import de.caritas.cob.userservice.api.model.EventNotification;
 import de.caritas.cob.userservice.api.port.out.EventNotificationRepository;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import lombok.NonNull;
@@ -44,13 +45,14 @@ public class EventNotificationRetentionService {
    */
   @Transactional
   public void purgeExpiredNotifications() {
-    LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC);
+    // create_date is written server-local, read_date as a UTC day; each cutoff uses its clock.
+    LocalDateTime now = LocalDateTime.now();
 
     int purgedRead = 0;
     if (readRetentionDays > 0) {
       purgedRead =
           eventNotificationRepository.deleteReadBefore(
-              now.toLocalDate().minusDays(readRetentionDays).atStartOfDay());
+              LocalDate.now(ZoneOffset.UTC).minusDays(readRetentionDays).atStartOfDay());
     }
 
     int purgedAbsolute = 0;

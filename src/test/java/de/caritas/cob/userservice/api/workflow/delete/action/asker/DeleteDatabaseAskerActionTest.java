@@ -13,6 +13,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -24,6 +25,7 @@ import ch.qos.logback.core.read.ListAppender;
 import de.caritas.cob.userservice.api.model.User;
 import de.caritas.cob.userservice.api.model.UserChat;
 import de.caritas.cob.userservice.api.model.UserMobileToken;
+import de.caritas.cob.userservice.api.port.out.IdentityAccountRemover;
 import de.caritas.cob.userservice.api.port.out.UserChatRepository;
 import de.caritas.cob.userservice.api.port.out.UserMobileTokenRepository;
 import de.caritas.cob.userservice.api.port.out.UserRepository;
@@ -226,6 +228,38 @@ public class DeleteDatabaseAskerActionTest {
 
     verify(this.userRepository).delete(user);
     verify(this.userRepository, never()).markUnfinishedHardDelete(any(), any(), any());
+  }
+
+  /** Without the row nothing would ever delete the Keycloak account that is left. */
+  @Test
+  void execute_Should_keepUserRowAndMarkItForRetry_When_keycloakAccountCouldNotBeDeleted() {
+    var user = userWithMatrixAccount();
+    var identities = mock(IdentityAccountRemover.class);
+    doThrow(new IllegalStateException("keycloak down")).when(identities).deleteUser("user id");
+    var workflowDTO = new AskerDeletionWorkflowDTO(user, new ArrayList<>());
+
+    new DeleteKeycloakAskerAction(identities).execute(workflowDTO);
+    this.deleteDatabaseAskerAction.execute(workflowDTO);
+
+    verify(this.userRepository, never()).delete(any());
+    verify(this.identityTombstoneService, never()).recordDeletedUser(any());
+    verify(this.userRepository)
+        .markUnfinishedHardDelete(
+            eq("user id"), any(), eq(DeletionLifecycleState.HARD_DELETE_PARTIAL_FAILURE));
+  }
+
+  @Test
+  void execute_Should_deleteUserRow_When_theRetryFindsTheKeycloakAccountGone() {
+    var user = userWithMatrixAccount();
+    var identities = mock(IdentityAccountRemover.class);
+    doThrow(new jakarta.ws.rs.NotFoundException()).when(identities).deleteUser("user id");
+    var workflowDTO = new AskerDeletionWorkflowDTO(user, new ArrayList<>());
+
+    new DeleteKeycloakAskerAction(identities).execute(workflowDTO);
+    this.deleteDatabaseAskerAction.execute(workflowDTO);
+
+    verify(this.userRepository).delete(user);
+    assertThat(workflowDTO.getDeletionWorkflowErrors(), hasSize(0));
   }
 
   private static User userWithMatrixAccount() {

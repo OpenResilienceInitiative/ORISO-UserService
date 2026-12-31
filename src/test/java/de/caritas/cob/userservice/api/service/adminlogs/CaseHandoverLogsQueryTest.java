@@ -8,6 +8,7 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import de.caritas.cob.userservice.api.admin.service.admin.AdminScope;
+import de.caritas.cob.userservice.api.helper.UsernameTranscoder;
 import de.caritas.cob.userservice.api.service.CaseHandoverLogsService;
 import de.caritas.cob.userservice.api.service.CaseHandoverLogsService.CaseHandoverLogEntry;
 import de.caritas.cob.userservice.api.service.CaseHandoverLogsService.CaseHandoverLogsResult;
@@ -18,6 +19,8 @@ import java.util.Set;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /** Runs the real case-handover-log SQL: scope, filters and names together. */
 class CaseHandoverLogsQueryTest {
@@ -97,6 +100,34 @@ class CaseHandoverLogsQueryTest {
     when(adminScope.tenantlessRowsOf(1L)).thenReturn(AdminLogReach.TenantlessRows.NONE);
 
     assertThat(list(filter(1L, null)).getTotal()).isZero();
+  }
+
+  /** ORISO-Admin#1786: a display name that is only the login is no name to show. */
+  @ParameterizedTest
+  @ValueSource(strings = {"ling.bouvier_at_oriso.org", "ling.bouvier"})
+  void names_Should_BeTheRealName_When_TheDisplayNameIsTheLogin(String login) {
+    db.consultant("ling", login, login, "Ling", "Bouvier");
+    db.session(5, 4L, 7L);
+    db.handover(206, 5, "GRANTED", "ling", LocalDateTime.of(2026, 12, 5, 9, 0));
+    db.jdbc.update(
+        "UPDATE case_handover_request SET previous_consultant_id = 'ling' WHERE id = 206");
+    when(adminScope.current()).thenReturn(new AdminScope.Tenant(4L));
+
+    CaseHandoverLogEntry entry = list(AdminLogFilter.none()).getData().get(0);
+
+    assertThat(entry.getRequesterName()).isEqualTo("Ling Bouvier");
+    assertThat(entry.getPreviousName()).isEqualTo("Ling Bouvier");
+  }
+
+  @Test
+  void names_Should_StayEmpty_When_OnlyTheLoginIsStored() {
+    String login = new UsernameTranscoder().encodeUsername("ling.bouvier@oriso.org");
+    db.consultant("anon", login, null, "ling.bouvier@oriso.org", "Admin");
+    db.session(5, 4L, 7L);
+    db.handover(206, 5, "GRANTED", "anon", LocalDateTime.of(2026, 12, 5, 9, 0));
+    when(adminScope.current()).thenReturn(new AdminScope.Tenant(4L));
+
+    assertThat(list(AdminLogFilter.none()).getData().get(0).getRequesterName()).isNull();
   }
 
   @Test

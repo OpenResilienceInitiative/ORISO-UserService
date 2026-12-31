@@ -228,17 +228,30 @@ public class UserAccountService {
   }
 
   /**
-   * Deactivates the Keycloak account of the currently authenticated user and flags this account for
-   * deletion.
+   * Flags the account of the currently authenticated user for deletion and then deactivates their
+   * Keycloak account. In this order a failure never leaves a login that is switched off and never
+   * deleted: an unsaved flag changes nothing, and a login that stays on goes with the account.
    */
   public void deactivateAndFlagUserAccountForDeletion() {
     User user = retrieveValidatedUser();
     liveChatClaims.claimIntentionalDeletion(user.getUserId());
-    this.identityDeactivator.deactivateUser(user.getUserId());
     deletionLifecycleService.beginUserDeletion(user, user.getUserId());
     userService.saveUser(user);
+    deactivateLoginOfFlaggedUser(user);
     askerEnquiryCloser.closeOpenEnquiries(user);
     deletionNoticeService.accountDeletionScheduled(user);
+  }
+
+  private void deactivateLoginOfFlaggedUser(User user) {
+    try {
+      this.identityDeactivator.deactivateUser(user.getUserId());
+    } catch (RuntimeException exception) {
+      // The deletion is stored and will remove the login; the request cannot be repeated.
+      log.error(
+          "Could not switch off the login of {}, whose account is flagged for deletion",
+          user.getUserId(),
+          exception);
+    }
   }
 
   /**

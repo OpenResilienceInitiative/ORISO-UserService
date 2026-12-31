@@ -53,6 +53,16 @@ public class LogPersonNames {
     return adminName(firstName, lastName, username, null);
   }
 
+  /**
+   * Like {@link #consultantName}, but a display name that is only a login gives way to the first
+   * and last name. The handover and supervision logs have to say who acted (ORISO-Admin#1786).
+   */
+  public String counsellorName(
+      String displayName, String firstName, String lastName, String username) {
+    String shown = consultantName(displayName, firstName, lastName, username);
+    return shown != null ? shown : adminName(firstName, lastName, username, null);
+  }
+
   private String decode(String value) {
     return isBlank(value) ? value : usernameTranscoder.decodeUsername(value.trim());
   }

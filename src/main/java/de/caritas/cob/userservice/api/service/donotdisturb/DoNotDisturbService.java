@@ -1,5 +1,7 @@
 package de.caritas.cob.userservice.api.service.donotdisturb;
 
+import static de.caritas.cob.userservice.api.helper.CustomLocalDateTime.nowInUtc;
+
 import de.caritas.cob.userservice.api.model.UserDoNotDisturb;
 import de.caritas.cob.userservice.api.port.out.UserDoNotDisturbRepository;
 import java.time.LocalDateTime;
@@ -21,7 +23,8 @@ public class DoNotDisturbService {
 
   public boolean isInDoNotDisturb(String userId) {
     LocalDateTime until = getDndUntil(userId);
-    return until != null && until.isAfter(LocalDateTime.now());
+    // The app sends an ISO instant ("...Z"), so the stored value is UTC.
+    return until != null && until.isAfter(nowInUtc());
   }
 
   public LocalDateTime getDndUntil(String userId) {

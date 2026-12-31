@@ -24,6 +24,7 @@ import de.caritas.cob.userservice.api.workflow.delete.model.DeletionTargetType;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionWorkflowError;
 import java.time.Instant;
 import java.time.LocalDateTime;
+import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.Comparator;
 import java.util.List;
@@ -93,7 +94,7 @@ public class DirectLinkTemporaryAccountCleanup {
       var facts =
           new ConversationFacts(
               false, null, endedAt.map(DirectLinkTemporaryAccountCleanup::utc).orElse(null), false);
-      return expiryPolicy.isDue(snapshot, user.getCreateDate(), facts, now);
+      return expiryPolicy.isDue(snapshot, createdInUtc(user), facts, now);
     }
     var sessions = sessionRepository.findByUser(user);
     // ADR-049: a chat the guest deleted can be undone until its date, so the account stays. A call
@@ -104,7 +105,7 @@ public class DirectLinkTemporaryAccountCleanup {
       return false;
     }
     var facts = factsOf(sessions);
-    if (!expiryPolicy.isDue(snapshot, user.getCreateDate(), facts, now)) {
+    if (!expiryPolicy.isDue(snapshot, createdInUtc(user), facts, now)) {
       return false;
     }
     if (snapshot.isCall() || facts.closed()) {
@@ -125,7 +126,7 @@ public class DirectLinkTemporaryAccountCleanup {
     }
     return expiryPolicy.isDue(
         snapshot,
-        user.getCreateDate(),
+        createdInUtc(user),
         new ConversationFacts(
             facts.closed(), lastMessage, facts.lastCallEndedAt(), facts.callRunning()),
         now);
@@ -142,6 +143,17 @@ public class DirectLinkTemporaryAccountCleanup {
         .mapToObj(DirectLinkTemporaryAccountCleanup::utc)
         .findFirst()
         .orElse(null);
+  }
+
+  /** {@code users.create_date} is stamped server-local by JPA auditing; all else here is UTC. */
+  private static LocalDateTime createdInUtc(User user) {
+    var created = user.getCreateDate();
+    return created == null
+        ? null
+        : created
+            .atZone(ZoneId.systemDefault())
+            .withZoneSameInstant(ZoneOffset.UTC)
+            .toLocalDateTime();
   }
 
   private static LocalDateTime utc(long epochMillis) {

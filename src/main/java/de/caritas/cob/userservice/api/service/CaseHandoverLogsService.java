@@ -1,5 +1,6 @@
 package de.caritas.cob.userservice.api.service;
 
+import de.caritas.cob.userservice.api.helper.UsernameTranscoder;
 import de.caritas.cob.userservice.api.model.CaseHandoverRequest;
 import de.caritas.cob.userservice.api.service.adminlogs.AdminLogFilter;
 import de.caritas.cob.userservice.api.service.adminlogs.AdminLogPaging;
@@ -7,6 +8,7 @@ import de.caritas.cob.userservice.api.service.adminlogs.AdminLogPlaceNames;
 import de.caritas.cob.userservice.api.service.adminlogs.AdminLogReach;
 import de.caritas.cob.userservice.api.service.adminlogs.AdminLogScope;
 import de.caritas.cob.userservice.api.service.adminlogs.AdminLogSql;
+import de.caritas.cob.userservice.api.service.adminlogs.LogPersonNames;
 import io.swagger.v3.oas.annotations.media.Schema;
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -41,6 +43,8 @@ public class CaseHandoverLogsService {
   /** A login is no name to show (ORISO-Admin#1368); the field goes in a follow-up. */
   static final String DEPRECATED_LOGIN =
       "Deprecated: a login, not a name to show. Use the matching *Name field.";
+
+  private final LogPersonNames personNames = new LogPersonNames(new UsernameTranscoder());
 
   public CaseHandoverLogsResult listCaseHandoverLogs(int page, int perPage) {
     return listCaseHandoverLogs(page, perPage, AdminLogFilter.none());
@@ -102,11 +106,17 @@ public class CaseHandoverLogsService {
                 + "  COALESCE(chr.requester_consultant_id, chr.deleted_requester_id) AS requesterConsultantId,\n"
                 + "  req.username AS requesterUsername,\n"
                 + "  CASE WHEN chr.deleted_requester_id IS NOT NULL THEN CONCAT('Deleted counselor #', LEFT(chr.deleted_requester_id, 8))"
-                + " ELSE COALESCE(NULLIF(req.display_name, ''), CONCAT(req.first_name, ' ', req.last_name)) END AS requesterName,\n"
+                + " END AS deletedRequesterName,\n"
+                + "  req.display_name AS requesterDisplayName,\n"
+                + "  req.first_name AS requesterFirstName,\n"
+                + "  req.last_name AS requesterLastName,\n"
                 + "  COALESCE(chr.previous_consultant_id, chr.deleted_previous_consultant_id) AS previousConsultantId,\n"
                 + "  prev.username AS previousUsername,\n"
                 + "  CASE WHEN chr.deleted_previous_consultant_id IS NOT NULL THEN CONCAT('Deleted counselor #', LEFT(chr.deleted_previous_consultant_id, 8))"
-                + " ELSE COALESCE(NULLIF(prev.display_name, ''), CONCAT(prev.first_name, ' ', prev.last_name)) END AS previousName\n"
+                + " END AS deletedPreviousName,\n"
+                + "  prev.display_name AS previousDisplayName,\n"
+                + "  prev.first_name AS previousFirstName,\n"
+                + "  prev.last_name AS previousLastName\n"
                 + "FROM case_handover_request chr\n"
                 + "JOIN session s ON s.id = chr.session_id\n"
                 + "LEFT JOIN consultant req ON req.consultant_id = chr.requester_consultant_id\n"
@@ -115,7 +125,7 @@ public class CaseHandoverLogsService {
                 + "\nORDER BY chr.created_at DESC, chr.id DESC\n"
                 + "LIMIT :limit OFFSET :offset",
             params,
-            new CaseHandoverLogEntryRowMapper());
+            new CaseHandoverLogEntryRowMapper(personNames));
 
     if (!data.isEmpty()) {
       AdminLogPlaceNames.Names names =
@@ -139,7 +149,24 @@ public class CaseHandoverLogsService {
         .build();
   }
 
+  @RequiredArgsConstructor
   private static class CaseHandoverLogEntryRowMapper implements RowMapper<CaseHandoverLogEntry> {
+    private final LogPersonNames names;
+
+    /** A deleted counsellor's placeholder, else the name of the one still there. */
+    private String shownName(ResultSet rs, String deletedColumn, String person)
+        throws SQLException {
+      String deleted = rs.getString(deletedColumn);
+      if (deleted != null) {
+        return deleted;
+      }
+      return names.counsellorName(
+          rs.getString(person + "DisplayName"),
+          rs.getString(person + "FirstName"),
+          rs.getString(person + "LastName"),
+          rs.getString(person + "Username"));
+    }
+
     @Override
     public CaseHandoverLogEntry mapRow(ResultSet rs, int rowNum) throws SQLException {
       return CaseHandoverLogEntry.builder()
@@ -161,10 +188,10 @@ public class CaseHandoverLogsService {
           .extendedAt(rs.getObject("extendedAt", LocalDateTime.class))
           .requesterConsultantId(rs.getString("requesterConsultantId"))
           .requesterUsername(rs.getString("requesterUsername"))
-          .requesterName(rs.getString("requesterName"))
+          .requesterName(shownName(rs, "deletedRequesterName", "requester"))
           .previousConsultantId(rs.getString("previousConsultantId"))
           .previousUsername(rs.getString("previousUsername"))
-          .previousName(rs.getString("previousName"))
+          .previousName(shownName(rs, "deletedPreviousName", "previous"))
           .build();
     }
   }

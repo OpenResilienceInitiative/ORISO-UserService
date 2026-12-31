@@ -51,6 +51,17 @@ final class AdminLogsTestDatabase implements AutoCloseable {
         "INSERT INTO consultant VALUES (?, ?, 'First', 'Last', ?)", id, username, displayName);
   }
 
+  void consultant(
+      String id, String username, String displayName, String firstName, String lastName) {
+    jdbc.update(
+        "INSERT INTO consultant VALUES (?, ?, ?, ?, ?)",
+        id,
+        username,
+        firstName,
+        lastName,
+        displayName);
+  }
+
   void session(long id, Long tenantId, Long agencyId) {
     jdbc.update("INSERT INTO session VALUES (?, ?, ?)", id, tenantId, agencyId);
   }

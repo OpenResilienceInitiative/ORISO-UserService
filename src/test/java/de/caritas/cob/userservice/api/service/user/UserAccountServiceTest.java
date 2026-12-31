@@ -685,6 +685,36 @@ public class UserAccountServiceTest {
     verify(userService, times(1)).saveUser(USER);
   }
 
+  /** A login switched off without the flag would be locked out and never deleted. */
+  @Test
+  void deactivateAndFlagUserAccountForDeletion_Should_LeaveTheLoginOn_When_theFlagCannotBeSaved() {
+    when(authenticatedUser.getUserId()).thenReturn(USER_ID);
+    when(userService.getUser(USER_ID)).thenReturn(Optional.of(USER));
+    when(userService.saveUser(USER)).thenThrow(new IllegalStateException("database down"));
+
+    org.junit.jupiter.api.Assertions.assertThrows(
+        IllegalStateException.class,
+        () -> accountProvider.deactivateAndFlagUserAccountForDeletion());
+
+    verify(identityDeactivator, never()).deactivateUser(any());
+    verify(deletionNoticeService, never()).accountDeletionScheduled(any());
+  }
+
+  @Test
+  void deactivateAndFlagUserAccountForDeletion_Should_KeepTheDeletion_When_theLoginStaysOn() {
+    when(authenticatedUser.getUserId()).thenReturn(USER_ID);
+    when(userService.getUser(USER_ID)).thenReturn(Optional.of(USER));
+    org.mockito.Mockito.doThrow(new IllegalStateException("keycloak down"))
+        .when(identityDeactivator)
+        .deactivateUser(USER.getUserId());
+
+    accountProvider.deactivateAndFlagUserAccountForDeletion();
+
+    verify(userService).saveUser(USER);
+    verify(askerEnquiryCloser).closeOpenEnquiries(USER);
+    verify(deletionNoticeService).accountDeletionScheduled(USER);
+  }
+
   @Test
   public void updateUserMobileToken_Should_updateUsersMobileToken_When_mobileTokenIsValidString() {
     when(authenticatedUser.getUserId()).thenReturn(USER_ID);

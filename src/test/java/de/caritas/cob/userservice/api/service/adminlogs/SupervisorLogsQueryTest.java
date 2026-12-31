@@ -1,6 +1,7 @@
 package de.caritas.cob.userservice.api.service.adminlogs;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.tuple;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
@@ -18,6 +19,8 @@ import java.util.Set;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /** Runs the real supervision-log SQL: scope, filters and names together. */
 class SupervisorLogsQueryTest {
@@ -292,6 +295,43 @@ class SupervisorLogsQueryTest {
     assertThat(result.getData())
         .extracting(e -> e.getRelationId() + ":" + e.getAction())
         .containsExactly("107:ADDED", "106:REMOVED", "106:ADDED");
+  }
+
+  /** ORISO-Admin#1786: a display name that is only the login is no name to show. */
+  @ParameterizedTest
+  @ValueSource(strings = {"ling.bouvier_at_oriso.org", "ling.bouvier"})
+  void names_Should_BeTheRealName_When_TheDisplayNameIsTheLogin(String login) {
+    db.consultant("ling", login, login, "Ling", "Bouvier");
+    db.consultant("sam", "sam.okafor", "sam.okafor", "Sam", "Okafor");
+    db.consultant("noor", "noor.haddad", "noor.haddad", "Noor", "Haddad");
+    db.session(90, 4L, 7L);
+    db.supervision(900, 90, "sam", "ling", LocalDateTime.of(2027, 1, 5, 9, 0), null, null, null);
+    db.supervision(
+        901,
+        90,
+        "noor",
+        "ling",
+        LocalDateTime.of(2027, 1, 6, 9, 0),
+        LocalDateTime.of(2027, 1, 7, 9, 0),
+        "sam",
+        900L);
+    tenantAdminOf(4L);
+
+    var data = service.listSupervisorLogs(1, 3, AdminLogFilter.none()).getData();
+
+    assertThat(data)
+        .extracting(
+            e -> e.getRelationId() + ":" + e.getAction(),
+            e -> e.getSupervisorName(),
+            e -> e.getActorName())
+        .containsExactlyInAnyOrder(
+            tuple("900:ADDED", "Sam Okafor", "Ling Bouvier"),
+            tuple("901:REPLACED", "Noor Haddad", "Ling Bouvier"),
+            tuple("901:REMOVED", "Noor Haddad", "Sam Okafor"));
+    assertThat(data)
+        .filteredOn(entry -> "REPLACED".equals(entry.getAction()))
+        .singleElement()
+        .satisfies(entry -> assertThat(entry.getPreviousSupervisorName()).isEqualTo("Sam Okafor"));
   }
 
   @Test

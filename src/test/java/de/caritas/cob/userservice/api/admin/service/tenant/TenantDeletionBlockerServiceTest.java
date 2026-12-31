@@ -20,6 +20,7 @@ import de.caritas.cob.userservice.api.port.out.AccountInviteRepository;
 import de.caritas.cob.userservice.api.port.out.AdminRepository;
 import de.caritas.cob.userservice.api.port.out.ConsultantRepository;
 import de.caritas.cob.userservice.api.port.out.UserRepository;
+import de.caritas.cob.userservice.api.testutil.NonUtcDefaultZone;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDateTime;
@@ -29,6 +30,7 @@ import java.util.function.Function;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.mockito.Mock;
@@ -37,6 +39,8 @@ import org.springframework.web.client.RestClientException;
 
 @ExtendWith(MockitoExtension.class)
 class TenantDeletionBlockerServiceTest {
+
+  @RegisterExtension final NonUtcDefaultZone zone = new NonUtcDefaultZone("Etc/GMT-5");
 
   private static final long TENANT_ID = 121L;
   private static final Instant NOW = Instant.parse("2026-11-14T10:00:00Z");
@@ -157,7 +161,8 @@ class TenantDeletionBlockerServiceTest {
         .countOpenInvitesOfTenant(
             TENANT_ID,
             TenantDeletionBlockerService.OPEN_INVITE_STATUSES,
-            LocalDateTime.ofInstant(NOW, ZoneOffset.UTC));
+            // account_invite.expires_at is written server-local (ORISO-UserService#1158).
+            LocalDateTime.of(2026, 11, 14, 15, 0));
   }
 
   @Test

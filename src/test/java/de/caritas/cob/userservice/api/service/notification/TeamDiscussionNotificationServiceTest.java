@@ -1,5 +1,6 @@
 package de.caritas.cob.userservice.api.service.notification;
 
+import static de.caritas.cob.userservice.api.helper.CustomLocalDateTime.nowInUtc;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -19,6 +20,7 @@ import de.caritas.cob.userservice.api.port.out.NotificationRoomLevelRepository;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
 import de.caritas.cob.userservice.api.port.out.TeamDiscussionParticipantRepository;
 import de.caritas.cob.userservice.api.port.out.TeamDiscussionRepository;
+import de.caritas.cob.userservice.api.testutil.NonUtcDefaultZone;
 import de.caritas.cob.userservice.api.workflow.accountinactivity.AccountInactivityService;
 import java.time.LocalDateTime;
 import java.util.List;
@@ -26,6 +28,7 @@ import java.util.Optional;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.api.extension.RegisterExtension;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -39,6 +42,8 @@ import org.mockito.quality.Strictness;
 @ExtendWith(MockitoExtension.class)
 @MockitoSettings(strictness = Strictness.LENIENT)
 class TeamDiscussionNotificationServiceTest {
+
+  @RegisterExtension final NonUtcDefaultZone zone = new NonUtcDefaultZone("Etc/GMT-5");
 
   private static final String ROOM_ID = "!discussion:oriso";
   private static final Long SESSION_ID = 42L;
@@ -272,7 +277,7 @@ class TeamDiscussionNotificationServiceTest {
                     .userId(COLLEAGUE_A)
                     .roomId(ROOM_ID)
                     .level(NotificationRoomLevel.Level.ALL)
-                    .snoozedUntil(LocalDateTime.now().plusHours(1))
+                    .snoozedUntil(nowInUtc().plusMinutes(30))
                     .build()));
     when(notificationRoomLevelRepository.findByUserIdAndRoomId(COLLEAGUE_B, ROOM_ID))
         .thenReturn(
@@ -281,7 +286,7 @@ class TeamDiscussionNotificationServiceTest {
                     .userId(COLLEAGUE_B)
                     .roomId(ROOM_ID)
                     .level(NotificationRoomLevel.Level.ALL)
-                    .snoozedUntil(LocalDateTime.now().minusHours(1))
+                    .snoozedUntil(nowInUtc().minusMinutes(30))
                     .build()));
 
     service.createTeamDiscussionNotification(ROOM_ID, SENDER, "Kim", null);
