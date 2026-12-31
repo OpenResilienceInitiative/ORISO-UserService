@@ -22,6 +22,7 @@ import de.caritas.cob.userservice.api.model.Consultant;
 import de.caritas.cob.userservice.api.model.Session;
 import de.caritas.cob.userservice.api.port.out.IdentityDeactivator;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
+import de.caritas.cob.userservice.api.service.chat.MembersOnlyChatAccess;
 import org.jeasy.random.EasyRandom;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -45,6 +46,8 @@ public class ConsultantPreDeletionServiceTest {
 
   @Mock private IdentityDeactivator identityDeactivator;
 
+  @Mock private MembersOnlyChatAccess membersOnlyChatAccess;
+
   @Test
   public void
       performPreDeletionSteps_Should_throwCustomValidationHttpStatusException_When_consultantHasOpenSessions() {
@@ -62,6 +65,21 @@ public class ConsultantPreDeletionServiceTest {
           requireNonNull(e.getCustomHttpHeaders().get("X-Reason")).iterator().next(),
           is(CONSULTANT_HAS_ACTIVE_OR_ARCHIVE_SESSIONS.name()));
     }
+  }
+
+  @Test
+  public void performPreDeletionSteps_Should_notCountThePrivateTeamChatOfTheConsultantAsACase() {
+    var consultant = new EasyRandom().nextObject(Consultant.class);
+    var teamChat = mock(Session.class);
+    when(this.sessionRepository.findByConsultantAndStatusIn(any(), any()))
+        .thenReturn(singletonList(teamChat));
+    when(this.membersOnlyChatAccess.admits(teamChat, consultant)).thenReturn(true);
+
+    this.consultantPreDeletionService.performPreDeletionSteps(
+        consultant, FORCE_DELETE_SESSIONS, DELETED_AT);
+
+    verify(this.validationService, times(consultant.getConsultantAgencies().size()))
+        .validateAndMarkForDeletion(any(), any());
   }
 
   @Test

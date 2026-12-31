@@ -8,6 +8,7 @@ import de.caritas.cob.userservice.api.model.Consultant;
 import de.caritas.cob.userservice.api.port.out.ConsultantRepository;
 import de.caritas.cob.userservice.api.port.out.ConsultantTopicRepository;
 import de.caritas.cob.userservice.api.service.availability.ConsultantActivityRegistry;
+import de.caritas.cob.userservice.api.service.livechat.LiveChatAcceptance;
 import de.caritas.cob.userservice.api.tenant.TenantContext;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -30,6 +31,7 @@ public class TopicConsultantRoutingService {
   private final @NonNull MatrixSynapseService matrixSynapseService;
   private final @NonNull ConsultantActivityRegistry consultantActivityRegistry;
   private final @NonNull LiveChatDiagnosticMetrics diagnosticMetrics;
+  private final @NonNull LiveChatAcceptance acceptance;
 
   @Value("${consultant.availability.activeWindowMs:120000}")
   private long activeWindowMs;
@@ -40,7 +42,8 @@ public class TopicConsultantRoutingService {
    */
   /**
    * Consultants currently <em>available</em> to take a new topic-scoped anonymous live chat:
-   * assigned to the topic, not absent, and seen active (app open) within the configured window.
+   * assigned to the topic, not absent, seen active (app open) within the configured window, and
+   * allowed to accept it ({@link LiveChatAcceptance}, ORISO-Frontend#3138).
    *
    * <p>This is the signal the live-chat UI should display. Unlike {@link
    * #findEligibleConsultantIds} it does not fall back to "everyone assigned" — an empty result
@@ -80,15 +83,18 @@ public class TopicConsultantRoutingService {
       return Collections.emptyList();
     }
 
-    var availableConsultantIds =
+    var presentConsultantIds =
         new ArrayList<>(
             consultantActivityRegistry.filterActiveOrThrow(activeConsultantIds, activeWindowMs));
+    var availableConsultantIds = acceptance.withoutBlocked(presentConsultantIds, topicId);
+    var outcome = RoutingOutcome.AVAILABLE;
+    if (presentConsultantIds.isEmpty()) {
+      outcome = RoutingOutcome.AVAILABILITY_EXPIRED;
+    } else if (availableConsultantIds.isEmpty()) {
+      outcome = RoutingOutcome.ACCEPTANCE_BLOCKED;
+    }
     diagnosticMetrics.recordRouting(
-        RoutingStage.AVAILABILITY,
-        availableConsultantIds.isEmpty()
-            ? RoutingOutcome.AVAILABILITY_EXPIRED
-            : RoutingOutcome.AVAILABLE,
-        availableConsultantIds.size());
+        RoutingStage.AVAILABILITY, outcome, availableConsultantIds.size());
     return availableConsultantIds;
   }
 

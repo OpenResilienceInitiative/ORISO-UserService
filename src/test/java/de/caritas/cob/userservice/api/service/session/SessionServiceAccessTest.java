@@ -90,9 +90,7 @@ class SessionServiceAccessTest {
             directInvitationMembers,
             liveChatAccountClaims,
             mock(de.caritas.cob.userservice.api.service.livechat.ArchivedBeforeCleanupStart.class),
-            mock(
-                de.caritas.cob.userservice.api.service.temporaryaccount.LiveChatRetentionPeriod
-                    .class));
+            mock(de.caritas.cob.userservice.api.service.livechat.LiveChatPeriods.class));
   }
 
   @Test
