@@ -347,6 +347,7 @@ class StaffAccountDeletionMariaDbIT {
             supervisors,
             membership,
             chats,
+            chatRooms,
             mock(MatrixChatShutdownService.class),
             mock(GroupModeratorPowerService.class),
             mock(CallIdentityErasure.class),

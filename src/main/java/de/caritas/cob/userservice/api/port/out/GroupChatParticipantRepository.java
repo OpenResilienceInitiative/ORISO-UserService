@@ -33,12 +33,14 @@ public interface GroupChatParticipantRepository extends CrudRepository<GroupChat
   List<GroupChatParticipant> findByConsultantId(String consultantId);
 
   /**
-   * Find all participants for a group chat.
+   * The participants of the group chat next to this session. An appointment room stores its chat id
+   * in {@code chat_id}; its rows are no participants of the session with that number.
    *
-   * @param chatId the chat/session ID
+   * @param chatId the session ID
    * @return list of participants
    */
-  List<GroupChatParticipant> findByChatId(Long chatId);
+  @Query("select p from GroupChatParticipant p where p.chatId = :chatId and " + SESSION_MEMBERSHIP)
+  List<GroupChatParticipant> findByChatId(@Param("chatId") Long chatId);
 
   List<GroupChatParticipant> findBySeriesId(Long seriesId);
 

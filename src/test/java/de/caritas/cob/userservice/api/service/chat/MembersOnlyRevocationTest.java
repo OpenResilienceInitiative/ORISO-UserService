@@ -56,6 +56,7 @@ class MembersOnlyRevocationTest {
           supervisions,
           membership,
           chats,
+          mock(de.caritas.cob.userservice.api.port.out.ChatMatrixRoomRepository.class),
           shutdown,
           moderatorPower,
           callErasure,
@@ -73,6 +74,11 @@ class MembersOnlyRevocationTest {
     when(chat.getId()).thenReturn(5L);
     when(chat.isMembersOnly()).thenReturn(true);
     session.setConsultant(creator);
+    var technicalUser = new de.caritas.cob.userservice.api.model.User();
+    technicalUser.setUserId("group-chat-system");
+    session.setUser(technicalUser);
+    session.setMatrixRoomId("!room:oriso");
+    when(chat.getMatrixRoomId()).thenReturn("!room:oriso");
     when(sessions.findById(9L)).thenReturn(Optional.of(session));
     when(participants.findBySeriesId(5L))
         .thenReturn(
