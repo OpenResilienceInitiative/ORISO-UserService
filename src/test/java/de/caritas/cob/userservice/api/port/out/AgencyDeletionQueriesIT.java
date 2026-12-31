@@ -43,6 +43,7 @@ class AgencyDeletionQueriesIT {
   @Autowired private SessionRepository sessionRepository;
   @Autowired private UserRepository userRepository;
   @Autowired private ChatRepository chatRepository;
+  @Autowired private ChatAgencyRepository chatAgencyRepository;
   @Autowired private UserAgencyRepository userAgencyRepository;
   @Autowired private ConsultantRepository consultantRepository;
   @Autowired private ConsultantAgencyRepository consultantAgencyRepository;
@@ -200,51 +201,65 @@ class AgencyDeletionQueriesIT {
         .isEqualTo(2L);
   }
 
-  /** The centre may be marked already, so the group chat is found by its owner's Träger. */
+  /** Its owner's Träger says nothing about whose a group chat is. */
   @Test
-  void findCentreChatsOfTenant_Should_findTheGroupChatsOfTheTenantsCentresOnly() {
-    var owner = counsellor();
-    owner.setTenantId(TENANT);
-    var atACentre = group(owner);
-    entityManager.persist(new ChatAgency(atACentre, AGENCY));
-    entityManager.persist(new ChatAgency(atACentre, OTHER_AGENCY));
-    group(owner);
-    entityManager.flush();
-    entityManager.clear();
-
-    var found = chatRepository.findCentreChatsOfTenant(TENANT);
-
-    assertThat(found).extracting(Chat::getId).containsExactly(atACentre.getId());
-    assertThat(found.getFirst().getChatAgencies())
-        .extracting(ChatAgency::getAgencyId)
-        .containsExactlyInAnyOrder(AGENCY, OTHER_AGENCY);
-    assertThat(chatRepository.findCentreChatsOfTenant(TENANT + 1)).isEmpty();
-  }
-
-  /** Decided on ORISO-Frontend#3066: a group with another Träger keeps the account as well. */
-  @Test
-  void previewCounts_Should_keepTheAccountOfSomebodyInAGroupOfAnotherTenant() {
-    // Before: 2 only here, 2 sessions of those who also belong elsewhere.
-    var inAGroupElsewhere = asker();
-    session(inAGroupElsewhere, AGENCY, SessionStatus.IN_PROGRESS, null);
+  void groupChatsAreFoundByTheirCentres_whateverTheTraegerOfTheOwner() {
     var owner = counsellor();
     owner.setTenantId(TENANT + 1);
     var group = group(owner);
-    entityManager.persist(UserChat.builder().user(inAGroupElsewhere).chat(group).build());
+    entityManager.persist(new ChatAgency(group, AGENCY));
+    entityManager.persist(new ChatAgency(group, OTHER_AGENCY));
+    group(owner);
     entityManager.flush();
 
-    assertThat(userRepository.countActiveAdviceSeekersOnlyInAgency(AGENCY, TENANT, null))
-        .isEqualTo(2L);
-    assertThat(sessionRepository.countSessionsOfKeptAdviceSeekers(AGENCY, TENANT, null))
-        .isEqualTo(3L);
+    assertThat(chatRepository.findCentresWithGroupChats()).contains(AGENCY, OTHER_AGENCY);
 
-    // A group of the centre's own Träger goes with it or stays with it; it decides nothing here.
+    chatAgencyRepository.removeCentre(group.getId(), AGENCY);
+    entityManager.clear();
+
+    assertThat(chatRepository.findByAgencyIds(java.util.Set.of(AGENCY))).isEmpty();
+    assertThat(chatRepository.findByAgencyIds(java.util.Set.of(OTHER_AGENCY)))
+        .extracting(Chat::getId)
+        .containsExactly(group.getId());
+  }
+
+  /** Decided on ORISO-Frontend#3066: a group elsewhere keeps the account, also in one Träger. */
+  @Test
+  void previewCounts_Should_keepTheAccountOfSomebodyInAGroupOfAnotherCentre() {
+    // Before: 2 only here, 2 sessions of those who also belong elsewhere.
+    var inAGroup = asker();
+    session(inAGroup, AGENCY, SessionStatus.IN_PROGRESS, null);
+    var owner = counsellor();
+    // The counsellor moved to another Träger; the group is this centre's all the same.
+    owner.setTenantId(TENANT + 1);
+    var group = group(owner);
+    entityManager.persist(new ChatAgency(group, AGENCY));
+    entityManager.persist(UserChat.builder().user(inAGroup).chat(group).build());
+    entityManager.flush();
+
+    assertPreview(3L, 2L);
+    assertThat(userRepository.isInGroupChatOutsideAgency(inAGroup.getUserId(), AGENCY)).isFalse();
+
     owner.setTenantId(TENANT);
+    entityManager.persist(new ChatAgency(group, OTHER_AGENCY));
     entityManager.flush();
+    assertPreview(2L, 3L);
+    assertThat(userRepository.isInGroupChatOutsideAgency(inAGroup.getUserId(), AGENCY)).isTrue();
+
+    entityManager
+        .createNativeQuery("UPDATE chat SET deletion_due_at = :now WHERE id = :id")
+        .setParameter("now", NOW)
+        .setParameter("id", group.getId())
+        .executeUpdate();
+    assertPreview(3L, 2L);
+    assertThat(userRepository.isInGroupChatOutsideAgency(inAGroup.getUserId(), AGENCY)).isFalse();
+  }
+
+  private void assertPreview(long onlyHere, long keptSessions) {
     assertThat(userRepository.countActiveAdviceSeekersOnlyInAgency(AGENCY, TENANT, null))
-        .isEqualTo(3L);
+        .isEqualTo(onlyHere);
     assertThat(sessionRepository.countSessionsOfKeptAdviceSeekers(AGENCY, TENANT, null))
-        .isEqualTo(2L);
+        .isEqualTo(keptSessions);
   }
 
   /**

@@ -1,14 +1,21 @@
 package de.caritas.cob.userservice.api.admin.service.agency;
 
 import de.caritas.cob.userservice.api.model.Chat;
+import de.caritas.cob.userservice.api.port.out.ChatAgencyRepository;
+import de.caritas.cob.userservice.api.port.out.ChatAgencyRow;
 import de.caritas.cob.userservice.api.port.out.ChatRepository;
 import de.caritas.cob.userservice.api.service.ChatService;
 import de.caritas.cob.userservice.api.service.chat.GroupChatMatrixCleanupService;
 import de.caritas.cob.userservice.api.service.matrixgroup.ChatMatrixRoomHistory;
+import de.caritas.cob.userservice.api.tenant.TenantContext;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
+import java.util.function.BooleanSupplier;
+import java.util.stream.Collectors;
 import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -28,6 +35,11 @@ import org.springframework.transaction.support.TransactionTemplate;
  * next occurrence are purged strictly. A room that cannot be purged rolls the deletion back, so the
  * chat is reported, kept, and deleted again on the next call. A room Synapse no longer knows counts
  * as purged, so that next call succeeds after a half-finished one.
+ *
+ * <p>A group chat belongs to its centres, not to its owner, who may have changed the Träger since
+ * (ORISO-Frontend#3066). One that also has a centre of the same Träger loses only the deleted one
+ * and stays there. One that also has a centre of another Träger, or of one that is not known, is
+ * left as it is and reported.
  */
 @Slf4j
 @Component
@@ -37,22 +49,36 @@ public class AgencyGroupChatDeleter {
   /** How many chats were deleted, and the ids of those that could not be. */
   public record Deleted(int count, List<Long> failedChatIds) {}
 
+  /** The group chats at the centres of a Träger, and those centres. */
+  public record TenantChats(List<Chat> chats, Set<Long> centres) {}
+
   private final @NonNull ChatRepository chatRepository;
+  private final @NonNull ChatAgencyRepository chatAgencyRepository;
+  private final @NonNull CentreTenants centreTenants;
   private final @NonNull ChatService chatService;
   private final @NonNull ChatMatrixRoomHistory roomHistory;
   private final @NonNull GroupChatMatrixCleanupService matrixCleanup;
   private final @NonNull PlatformTransactionManager transactionManager;
 
+  /** The group chats that go with the Beratungsstelle: those with another centre do not. */
   public long countChatsOf(Long agencyId) {
-    return chatRepository.findByAgencyIds(Set.of(agencyId)).size();
+    var chats = chatRepository.findByAgencyIds(Set.of(agencyId));
+    var shared =
+        centresOf(chats).stream()
+            .filter(centre -> !agencyId.equals(centre.agencyId()))
+            .map(ChatAgencyRow::chatId)
+            .collect(Collectors.toSet());
+    return chats.stream().filter(chat -> !shared.contains(chat.getId())).count();
   }
 
   public Deleted deleteChatsOf(Long agencyId) {
     var failed = new ArrayList<Long>();
     int deleted = 0;
-    for (Chat candidate : chatRepository.findByAgencyIds(Set.of(agencyId))) {
+    var candidates = chatRepository.findByAgencyIds(Set.of(agencyId));
+    var tenantByCentre = tenantsWhenShared(agencyId, candidates);
+    for (Chat candidate : candidates) {
       try {
-        if (deleteChat(candidate)) {
+        if (inNewTransaction(() -> deleteOrLeave(candidate, agencyId, tenantByCentre))) {
           deleted++;
         }
       } catch (RuntimeException e) {
@@ -68,29 +94,96 @@ public class AgencyGroupChatDeleter {
   }
 
   /** The group chats left at the centres of a Träger, marked centres included. */
-  public List<Chat> findChatsOfTenant(Long tenantId) {
-    return chatRepository.findCentreChatsOfTenant(tenantId);
+  public TenantChats findChatsOfTenant(Long tenantId) {
+    var centres =
+        centreTenants.of(chatRepository.findCentresWithGroupChats()).entrySet().stream()
+            .filter(centre -> tenantId.equals(centre.getValue()))
+            .map(Map.Entry::getKey)
+            .collect(Collectors.toSet());
+    return new TenantChats(
+        centres.isEmpty() ? List.of() : chatRepository.findByAgencyIds(centres), centres);
   }
 
   /**
    * Deletes one group chat with its rooms.
    *
+   * @param going the centres that are being deleted; the chat goes only if it has no other
    * @return whether it was still there
-   * @throws RuntimeException when it could not be deleted; it is kept for the next call
+   * @throws RuntimeException when it was not deleted; it is kept and reported again on the next
+   *     call
    */
-  public boolean deleteChat(Chat candidate) {
-    var transaction = new TransactionTemplate(transactionManager);
-    transaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
-    return Boolean.TRUE.equals(transaction.execute(status -> delete(candidate)));
+  public boolean deleteChat(Chat candidate, Set<Long> going) {
+    return inNewTransaction(
+        () ->
+            lock(candidate)
+                .map(
+                    chat -> {
+                      if (!going.containsAll(centresOf(chat))) {
+                        throw new AlsoAtAnotherTenantException(chat.getId());
+                      }
+                      return delete(chat);
+                    })
+                .orElse(false));
   }
 
-  private boolean delete(Chat candidate) {
-    matrixCleanup.lockOwner(candidate.getChatOwner());
-    var locked = chatRepository.findByIdForUpdate(candidate.getId());
+  private boolean deleteOrLeave(Chat candidate, Long agencyId, Map<Long, Long> tenantByCentre) {
+    var locked = lock(candidate);
     if (locked.isEmpty()) {
       return false; // Deleted since it was listed.
     }
     var chat = locked.get();
+    var others = centresOf(chat).stream().filter(centre -> !agencyId.equals(centre)).toList();
+    if (others.isEmpty()) {
+      return delete(chat);
+    }
+    if (!others.stream().allMatch(other -> isSameTenant(agencyId, other, tenantByCentre))) {
+      throw new AlsoAtAnotherTenantException(chat.getId());
+    }
+    chatAgencyRepository.removeCentre(chat.getId(), agencyId);
+    log.info("Group chat {} stays at {} without deleted agency {}", chat.getId(), others, agencyId);
+    return false;
+  }
+
+  private static boolean isSameTenant(Long centre, Long other, Map<Long, Long> tenantByCentre) {
+    if (TenantContext.getCurrentTenant() == null) {
+      return true; // There are not several Träger.
+    }
+    var tenant = tenantByCentre.getOrDefault(centre, CentreTenants.UNKNOWN);
+    return !CentreTenants.UNKNOWN.equals(tenant) && tenant.equals(tenantByCentre.get(other));
+  }
+
+  /** Asked before any row is locked, and only if a chat has another centre at all. */
+  private Map<Long, Long> tenantsWhenShared(Long agencyId, List<Chat> chats) {
+    var centres = centresOf(chats).stream().map(ChatAgencyRow::agencyId).distinct().toList();
+    return centres.stream().allMatch(agencyId::equals) || TenantContext.getCurrentTenant() == null
+        ? Map.of()
+        : centreTenants.of(centres);
+  }
+
+  private List<ChatAgencyRow> centresOf(List<Chat> chats) {
+    return chats.isEmpty()
+        ? List.of()
+        : chatAgencyRepository.findAgencyIdsByChatIds(chats.stream().map(Chat::getId).toList());
+  }
+
+  private Set<Long> centresOf(Chat chat) {
+    return centresOf(List.of(chat)).stream()
+        .map(ChatAgencyRow::agencyId)
+        .collect(Collectors.toSet());
+  }
+
+  private boolean inNewTransaction(BooleanSupplier step) {
+    var transaction = new TransactionTemplate(transactionManager);
+    transaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+    return Boolean.TRUE.equals(transaction.execute(status -> step.getAsBoolean()));
+  }
+
+  private Optional<Chat> lock(Chat candidate) {
+    matrixCleanup.lockOwner(candidate.getChatOwner());
+    return chatRepository.findByIdForUpdate(candidate.getId());
+  }
+
+  private boolean delete(Chat chat) {
     // Read before the records go: the prepared room is only known through the room history.
     var rooms = new LinkedHashSet<String>();
     if (StringUtils.isNotBlank(chat.getMatrixRoomId())) {
@@ -106,6 +199,13 @@ public class AgencyGroupChatDeleter {
   private void purgeStrictly(Long chatId, String room) {
     if (!matrixCleanup.purgeUnjournaledRoom(room)) {
       throw new RoomNotPurgedException(chatId);
+    }
+  }
+
+  /** The chat has a centre that is not being deleted; destroying it would take it from there. */
+  static class AlsoAtAnotherTenantException extends RuntimeException {
+    AlsoAtAnotherTenantException(Long chatId) {
+      super("Group chat " + chatId + " also belongs to a centre of another Träger");
     }
   }
 

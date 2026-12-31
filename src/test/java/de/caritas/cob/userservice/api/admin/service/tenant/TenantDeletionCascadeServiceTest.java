@@ -2,6 +2,8 @@ package de.caritas.cob.userservice.api.admin.service.tenant;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.lenient;
@@ -32,6 +34,7 @@ import de.caritas.cob.userservice.api.port.out.UserRepository;
 import de.caritas.cob.userservice.api.service.accountinvite.DeletedUnitInviteRevocation;
 import de.caritas.cob.userservice.api.service.accountinvite.DeletedUnitInviteRevocation.Revoked;
 import java.util.List;
+import java.util.Set;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -75,6 +78,9 @@ class TenantDeletionCascadeServiceTest {
             agencyAdminService,
             groupChatDeleter,
             adminScope);
+    lenient()
+        .when(groupChatDeleter.findChatsOfTenant(TENANT_ID))
+        .thenReturn(new AgencyGroupChatDeleter.TenantChats(List.of(), Set.of()));
     lenient().when(adminScope.current()).thenReturn(new AdminScope.Platform());
   }
 
@@ -223,12 +229,14 @@ class TenantDeletionCascadeServiceTest {
     when(agencyAdminService.findActiveAgencyIdsOfTenant(TENANT_ID)).thenReturn(List.of());
     var kept = groupChat(31L, 7L);
     var other = groupChat(32L, 8L);
-    when(groupChatDeleter.findChatsOfTenant(TENANT_ID)).thenReturn(List.of(kept, other));
-    when(groupChatDeleter.deleteChat(kept)).thenThrow(new IllegalStateException("Synapse down"));
+    when(groupChatDeleter.findChatsOfTenant(TENANT_ID))
+        .thenReturn(new AgencyGroupChatDeleter.TenantChats(List.of(kept, other), Set.of(7L, 8L)));
+    when(groupChatDeleter.deleteChat(eq(kept), any()))
+        .thenThrow(new IllegalStateException("Synapse down"));
 
     var result = service.cascade(TENANT_ID);
 
-    verify(groupChatDeleter).deleteChat(other);
+    verify(groupChatDeleter).deleteChat(other, Set.of(7L, 8L));
     assertThat(result.getComplete()).isFalse();
     assertThat(result.getFailures())
         .extracting("kind", "id", "reason")
@@ -245,8 +253,10 @@ class TenantDeletionCascadeServiceTest {
         .when(agencyAdminService)
         .markAgencyForDeletion(7L);
     var kept = groupChat(31L, 7L);
-    when(groupChatDeleter.findChatsOfTenant(TENANT_ID)).thenReturn(List.of(kept));
-    when(groupChatDeleter.deleteChat(kept)).thenThrow(new IllegalStateException("Synapse down"));
+    when(groupChatDeleter.findChatsOfTenant(TENANT_ID))
+        .thenReturn(new AgencyGroupChatDeleter.TenantChats(List.of(kept), Set.of(7L)));
+    when(groupChatDeleter.deleteChat(eq(kept), any()))
+        .thenThrow(new IllegalStateException("Synapse down"));
 
     assertThat(service.cascade(TENANT_ID).getFailures()).hasSize(1);
   }

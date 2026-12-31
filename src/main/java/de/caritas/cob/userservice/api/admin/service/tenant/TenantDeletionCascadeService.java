@@ -157,19 +157,20 @@ public class TenantDeletionCascadeService {
   /**
    * A Beratungsstelle that is marked already is not asked again, so the group chats its cascade
    * could not delete, e.g. because a Matrix room stayed open, are tried here. One that still fails
-   * is reported as its Beratungsstelle not being done.
+   * is reported as its Beratungsstelle not being done, and so is one that also belongs to a centre
+   * of another Träger: it is not destroyed.
    */
   private void deleteLeftGroupChats(Long tenantId, List<TenantDeletionFailureDTO> failures) {
-    List<Chat> left;
+    AgencyGroupChatDeleter.TenantChats left;
     try {
       left = groupChatDeleter.findChatsOfTenant(tenantId);
     } catch (RuntimeException e) {
       failures.add(failure(KindEnum.AGENCY, null, e));
       return;
     }
-    for (Chat chat : left) {
+    for (Chat chat : left.chats()) {
       try {
-        groupChatDeleter.deleteChat(chat);
+        groupChatDeleter.deleteChat(chat, left.centres());
       } catch (RuntimeException e) {
         log.warn(
             "Could not delete group chat {} of Träger {}: {}",

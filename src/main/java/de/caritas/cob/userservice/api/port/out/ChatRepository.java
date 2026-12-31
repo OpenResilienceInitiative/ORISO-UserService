@@ -163,14 +163,9 @@ public interface ChatRepository extends CrudRepository<Chat, Long> {
       "select distinct c from Chat c join fetch c.chatAgencies ca where ca.agencyId in :agency_ids")
   List<Chat> findByAgencyIds(@Param(value = "agency_ids") Set<Long> agencyIds);
 
-  /**
-   * The group chats of the Träger's centres, by the Träger of their owner, so whether the centre is
-   * marked already does not matter (ORISO-Admin#1525).
-   */
-  @Query(
-      "select distinct c from Chat c join fetch c.chatAgencies"
-          + " where c.chatOwner.tenantId = :tenantId")
-  List<Chat> findCentreChatsOfTenant(@Param("tenantId") Long tenantId);
+  /** Every centre that has a group chat (ORISO-Admin#1525). */
+  @Query("select distinct ca.agencyId from ChatAgency ca")
+  List<Long> findCentresWithGroupChats();
 
   Optional<Chat> findByMatrixRoomId(String matrixRoomId);
 

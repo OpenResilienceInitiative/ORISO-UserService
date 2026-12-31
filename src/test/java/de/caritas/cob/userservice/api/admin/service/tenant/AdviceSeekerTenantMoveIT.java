@@ -14,6 +14,7 @@ import static org.mockito.Mockito.when;
 
 import com.neovisionaries.i18n.LanguageCode;
 import de.caritas.cob.userservice.api.adapters.web.dto.AgencyDTO;
+import de.caritas.cob.userservice.api.admin.service.agency.CentreTenants;
 import de.caritas.cob.userservice.api.config.JpaAuditingConfiguration;
 import de.caritas.cob.userservice.api.facade.AssignChatFacade;
 import de.caritas.cob.userservice.api.helper.AuthenticatedUser;
@@ -38,7 +39,9 @@ import de.caritas.cob.userservice.api.service.user.UserService;
 import java.time.Clock;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import org.junit.jupiter.api.AfterEach;
@@ -60,7 +63,12 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 @DataJpaTest
 @ActiveProfiles("testing")
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
-@Import({JpaAuditingConfiguration.class, AdviceSeekerTenantMove.class, AssignChatFacade.class})
+@Import({
+  JpaAuditingConfiguration.class,
+  AdviceSeekerTenantMove.class,
+  CentreTenants.class,
+  AssignChatFacade.class
+})
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
 class AdviceSeekerTenantMoveIT {
 
@@ -94,12 +102,14 @@ class AdviceSeekerTenantMoveIT {
   private final List<String> createdUsers = new ArrayList<>();
   private final List<Long> createdSessions = new ArrayList<>();
   private final List<Long> createdGroups = new ArrayList<>();
+  private final Map<Long, Long> centres = new HashMap<>();
   private String groupOwner;
   private Long tenantOfGroupOwner;
 
   @AfterEach
   void cleanUp() {
     createdGroups.forEach(id -> jdbc.update("DELETE FROM user_chat WHERE chat_id = ?", id));
+    createdGroups.forEach(id -> jdbc.update("DELETE FROM chat_agency WHERE chat_id = ?", id));
     createdGroups.forEach(id -> jdbc.update("DELETE FROM chat WHERE id = ?", id));
     if (groupOwner != null) {
       jdbc.update(
@@ -279,7 +289,7 @@ class AdviceSeekerTenantMoveIT {
   void aSelfHelpGroupJoinedByInviteLinkAtAnotherTraegerKeepsTheAccount() {
     var anna = adviceSeeker();
     var here = session(anna, DELETED, LONG_AGO);
-    var group = groupOf(OTHER);
+    var group = groupAt(OTHER, DELETED);
     joinByInviteLink(anna, group);
     assertThat(memberships.findByUserUserIdIn(List.of(anna))).isEmpty();
 
@@ -297,7 +307,7 @@ class AdviceSeekerTenantMoveIT {
   void counsellingElsewhereDecidesBeforeAGroup() {
     var anna = adviceSeeker();
     session(anna, NEWEST, LONG_AGO);
-    joinByInviteLink(anna, groupOf(OTHER));
+    joinByInviteLink(anna, groupAt(OTHER, OTHER));
 
     assertThat(move.moveAwayFrom(anna, DELETED)).isTrue();
 
@@ -307,7 +317,7 @@ class AdviceSeekerTenantMoveIT {
   @Test
   void aGroupOfTheDeletedTraegerDoesNotKeepTheAccount() {
     var anna = adviceSeeker();
-    joinByInviteLink(anna, groupOf(DELETED));
+    joinByInviteLink(anna, groupAt(DELETED, OTHER));
 
     assertThat(move.moveAwayFrom(anna, DELETED)).isFalse();
 
@@ -317,11 +327,34 @@ class AdviceSeekerTenantMoveIT {
   @Test
   void aGroupThatIsBeingDeletedDoesNotKeepTheAccount() {
     var anna = adviceSeeker();
-    var group = groupOf(OTHER);
+    var group = groupAt(OTHER, DELETED);
     joinByInviteLink(anna, group);
     jdbc.update("UPDATE chat SET deletion_due_at = ? WHERE id = ?", LONG_AGO, group);
 
     assertThat(move.moveAwayFrom(anna, DELETED)).isFalse();
+  }
+
+  /** A circle without a centre has nothing else that says whose it is. */
+  @Test
+  void aGroupWithoutACentreBelongsToTheTraegerOfItsOwner() {
+    var anna = adviceSeeker();
+    joinByInviteLink(anna, groupOwnedAt(OTHER));
+
+    assertThat(move.moveAwayFrom(anna, DELETED)).isTrue();
+
+    assertThat(tenantOf(anna)).isEqualTo(OTHER);
+  }
+
+  @Test
+  void aGroupThatAlsoHasACentreElsewhereKeepsTheAccount() {
+    var anna = adviceSeeker();
+    var group = groupAt(DELETED, DELETED);
+    putAt(group, OTHER);
+    joinByInviteLink(anna, group);
+
+    assertThat(move.moveAwayFrom(anna, DELETED)).isTrue();
+
+    assertThat(tenantOf(anna)).isEqualTo(OTHER);
   }
 
   private void joinByInviteLink(String userId, Long groupId) {
@@ -332,7 +365,29 @@ class AdviceSeekerTenantMoveIT {
     joining.assignChat(groupId, "invite-token", new AuthenticatedUser());
   }
 
-  private Long groupOf(long tenantId) {
+  /** Owned by a counsellor of a Träger that need not be the one of its centre. */
+  private Long groupAt(long centreTenant, long ownerTenant) {
+    var group = groupOwnedAt(ownerTenant);
+    putAt(group, centreTenant);
+    return group;
+  }
+
+  private void putAt(Long group, long centreTenant) {
+    var centre = 990_800L + centreTenant % 10;
+    jdbc.update(
+        "INSERT INTO chat_agency (id, chat_id, agency_id) VALUES (?, ?, ?)", centre, group, centre);
+    centres.put(centre, centreTenant);
+    doAnswer(
+            call ->
+                call.<List<Long>>getArgument(0).stream()
+                    .filter(centres::containsKey)
+                    .map(id -> new AgencyDTO().id(id).tenantId(centres.get(id)))
+                    .toList())
+        .when(agencies)
+        .getAgenciesWithoutCaching(any());
+  }
+
+  private Long groupOwnedAt(long tenantId) {
     groupOwner = jdbc.queryForObject("SELECT MIN(consultant_id) FROM consultant", String.class);
     tenantOfGroupOwner =
         jdbc.queryForObject(

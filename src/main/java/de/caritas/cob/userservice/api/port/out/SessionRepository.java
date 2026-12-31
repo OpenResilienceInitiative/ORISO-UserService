@@ -705,8 +705,8 @@ public interface SessionRepository extends CrudRepository<Session, Long>, Sessio
    * another Träger than the Beratungsstelle's ({@code centreTenant}) stays as well.
    *
    * <p>Call it across all Träger: a session with any of them keeps the account, and so does a group
-   * chat of another Träger than {@code centreTenant}. {@code onlyTenant} limits what is counted,
-   * see {@code CentreOwner#onlyTenant()}.
+   * chat that is not only this Beratungsstelle's. {@code onlyTenant} limits what is counted, see
+   * {@code CentreOwner#onlyTenant()}.
    */
   @Query(
       "select count(s) from Session s where s.agencyId = :agencyId and s.deleteDate is null"
@@ -720,9 +720,9 @@ public interface SessionRepository extends CrudRepository<Session, Long>, Sessio
           + " and coalesce(s2.tenantId, 1L) <> :onlyTenant)))"
           + " or exists (select 1 from UserAgency ua2 where ua2.user = s.user"
           + " and ua2.agencyId <> :agencyId)"
-          + " or exists (select 1 from UserChat uc join uc.chat c join c.chatOwner owner"
+          + " or exists (select 1 from UserChat uc join uc.chat c left join c.chatAgencies ca"
           + " where uc.user = s.user and c.deletionDueAt is null"
-          + " and coalesce(owner.tenantId, 1L) <> :centreTenant)"
+          + " and (ca.agencyId is null or ca.agencyId <> :agencyId))"
           + " or (:centreTenant is not null and coalesce(s.user.tenantId, 1) <> :centreTenant))")
   long countSessionsOfKeptAdviceSeekers(
       @Param("agencyId") Long agencyId,

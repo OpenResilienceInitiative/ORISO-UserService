@@ -8,7 +8,6 @@ import de.caritas.cob.userservice.api.tenant.TenantContext;
 import java.time.LocalDateTime;
 import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
-import org.springframework.data.domain.Limit;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
@@ -71,8 +70,7 @@ public class AgencyAdviceSeekerUnlinker {
           boolean counselledHereByAnother = isCounselledHereByAnother(userId, agencyId, owner);
           if (!isForeign(user.get(), owner.tenantId())
               && !counselledHereByAnother
-              && !isLinkedOutside(userId, agencyId)
-              && !isInAGroupOfAnother(userId, owner.tenantId())) {
+              && !isLinkedOutside(userId, agencyId)) {
             return new OnlyHere();
           }
           int marked =
@@ -84,21 +82,17 @@ public class AgencyAdviceSeekerUnlinker {
         });
   }
 
+  /**
+   * By a conversation, a membership or a group chat, whatever the Träger: somebody in the self-help
+   * group of another Beratungsstelle keeps the account, also within the same Träger
+   * (ORISO-Frontend#3066).
+   */
   private boolean isLinkedOutside(String userId, Long agencyId) {
     return TenantContext.supplyAcrossTenants(
         () ->
             sessionRepository.hasActiveSessionOutsideAgency(userId, agencyId)
-                || userAgencyRepository.hasMembershipOutsideAgency(userId, agencyId));
-  }
-
-  /** A group chat of another Träger keeps the account; it needs no centre or conversation there. */
-  private boolean isInAGroupOfAnother(String userId, Long centreTenant) {
-    return centreTenant != null
-        && TenantContext.supplyAcrossTenants(
-            () ->
-                !userRepository
-                    .findTenantsOfGroupChatsElsewhere(userId, centreTenant, Limit.of(1))
-                    .isEmpty());
+                || userAgencyRepository.hasMembershipOutsideAgency(userId, agencyId)
+                || userRepository.isInGroupChatOutsideAgency(userId, agencyId));
   }
 
   /**
