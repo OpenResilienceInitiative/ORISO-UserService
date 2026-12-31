@@ -27,14 +27,17 @@ import de.caritas.cob.userservice.api.port.out.UserRepository;
 import de.caritas.cob.userservice.api.service.matrix.CallIdentityErasure;
 import de.caritas.cob.userservice.api.service.temporaryaccount.MessageRetentionMode;
 import de.caritas.cob.userservice.api.service.temporaryaccount.TemporaryAccountExpiryPolicy;
+import de.caritas.cob.userservice.api.testutil.NonUtcDefaultZone;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionTargetType;
 import java.time.LocalDateTime;
+import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Optional;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.api.extension.RegisterExtension;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.Spy;
@@ -45,6 +48,9 @@ import org.mockito.quality.Strictness;
 @ExtendWith(MockitoExtension.class)
 @MockitoSettings(strictness = Strictness.LENIENT)
 class DirectLinkTemporaryAccountCleanupTest {
+
+  // Five hours behind UTC: users.create_date is written by JPA auditing in this zone.
+  @RegisterExtension final NonUtcDefaultZone zone = new NonUtcDefaultZone("Etc/GMT+5");
 
   private static final String USER_ID = "guest-1";
   private static final String MATRIX_ID = "@guest-1:matrix.oriso.org";
@@ -71,7 +77,7 @@ class DirectLinkTemporaryAccountCleanupTest {
     user.setUserId(USER_ID);
     user.setMatrixUserId(MATRIX_ID);
     user.setTemporaryAccount(true);
-    user.setCreateDate(NOW.minusDays(2));
+    user.setCreateDate(serverLocal(NOW.minusDays(2)));
     user.setTemporaryAccountSnapshot(snapshot("CHAT", MessageRetentionMode.ALWAYS_TEMPORARY));
     session = new Session();
     session.setId(7L);
@@ -92,13 +98,31 @@ class DirectLinkTemporaryAccountCleanupTest {
     when(matrix.deactivateUser(anyString(), anyBoolean())).thenReturn(true);
   }
 
+  private static LocalDateTime serverLocal(LocalDateTime utc) {
+    return utc.atOffset(ZoneOffset.UTC).atZoneSameInstant(ZoneId.systemDefault()).toLocalDateTime();
+  }
+
+  /** ORISO-UserService#1158: a new account must not look hours old on a non-UTC server. */
+  @Test
+  void dueAccountIds_Should_KeepANewCallAccount_When_TheServerZoneIsNotUtc() {
+    session.setStatus(SessionStatus.IN_PROGRESS);
+    user.setTemporaryAccountSnapshot(snapshot("VIDEO", MessageRetentionMode.ALWAYS_TEMPORARY));
+    var lifetime = user.getTemporaryAccountSnapshot().getCallMaxLifetimeHours();
+    user.setCreateDate(serverLocal(NOW.minusHours(lifetime).plusMinutes(1)));
+
+    assertThat(cleanup.dueAccountIds(NOW)).isEmpty();
+
+    user.setCreateDate(serverLocal(NOW.minusHours(lifetime)));
+    assertThat(cleanup.dueAccountIds(NOW)).containsExactly(USER_ID);
+  }
+
   private static long utcMillis(LocalDateTime time) {
     return time.toInstant(ZoneOffset.UTC).toEpochMilli();
   }
 
   @Test
   void expiresASharedCallAccountAfterHangUpEvenIfItNeverJoined() {
-    user.setCreateDate(NOW.minusHours(1));
+    user.setCreateDate(serverLocal(NOW.minusHours(1)));
     when(sessionRepository.findByUser(user)).thenReturn(List.of());
     sharedCallEndingAt(NOW.minusMinutes(14));
 
@@ -110,7 +134,7 @@ class DirectLinkTemporaryAccountCleanupTest {
 
   @Test
   void redactsOnlyTheSharedCallRoomForASharedCallGuest() {
-    user.setCreateDate(NOW.minusHours(1));
+    user.setCreateDate(serverLocal(NOW.minusHours(1)));
     sharedCallEndingAt(NOW.minusMinutes(16));
 
     assertThat(cleanup.delete(USER_ID, NOW)).isEmpty();
@@ -121,7 +145,7 @@ class DirectLinkTemporaryAccountCleanupTest {
 
   @Test
   void cleanupNeverRedactsTheSourceRoomOfAFallbackCall() {
-    user.setCreateDate(NOW.minusHours(1));
+    user.setCreateDate(serverLocal(NOW.minusHours(1)));
     sharedCallEndingAt(NOW.minusMinutes(16), ROOM);
 
     assertThat(cleanup.delete(USER_ID, NOW)).isEmpty();
@@ -161,7 +185,7 @@ class DirectLinkTemporaryAccountCleanupTest {
   @Test
   void dueAccountIds_Should_KeepAChatAccount_While_TheGuestKeepsWriting() {
     session.setStatus(SessionStatus.IN_PROGRESS);
-    user.setCreateDate(NOW.minusDays(40));
+    user.setCreateDate(serverLocal(NOW.minusDays(40)));
     session.setCreateDate(NOW.minusDays(40));
     session.setUpdateDate(NOW.minusDays(40));
     when(matrix.latestMessageTimestamp(ROOM)).thenReturn(utcMillis(NOW.minusDays(1)));
@@ -176,7 +200,7 @@ class DirectLinkTemporaryAccountCleanupTest {
   @Test
   void dueAccountIds_Should_KeepAChatAccount_When_MatrixCannotTellTheLastMessage() {
     session.setStatus(SessionStatus.IN_PROGRESS);
-    user.setCreateDate(NOW.minusDays(40));
+    user.setCreateDate(serverLocal(NOW.minusDays(40)));
     session.setCreateDate(NOW.minusDays(40));
     session.setUpdateDate(NOW.minusDays(40));
     when(matrix.latestMessageTimestamp(ROOM))
@@ -318,7 +342,7 @@ class DirectLinkTemporaryAccountCleanupTest {
   @Test
   void dueAccountIds_Should_ListACallAccount_FifteenMinutesAfterHangUp() {
     user.setTemporaryAccountSnapshot(snapshot("VIDEO", MessageRetentionMode.ALWAYS_TEMPORARY));
-    user.setCreateDate(NOW.minusHours(1));
+    user.setCreateDate(serverLocal(NOW.minusHours(1)));
     var hangUp = utcMillis(NOW.minusMinutes(15));
     var call =
         MatrixCallBinding.builder()
@@ -482,7 +506,7 @@ class DirectLinkTemporaryAccountCleanupTest {
   @Test
   void theGuestCanStillUndoAfterTheCleanUpRan() {
     session.setStatus(SessionStatus.IN_PROGRESS);
-    user.setCreateDate(NOW.minusHours(1));
+    user.setCreateDate(serverLocal(NOW.minusHours(1)));
     session.setCreateDate(NOW.minusHours(1));
     var deletion = pendingDeletion();
     when(sessionRepository.lockFresh(7L)).thenReturn(Optional.of(session));

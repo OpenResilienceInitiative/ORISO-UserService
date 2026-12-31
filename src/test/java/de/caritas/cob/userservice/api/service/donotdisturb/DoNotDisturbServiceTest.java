@@ -1,5 +1,6 @@
 package de.caritas.cob.userservice.api.service.donotdisturb;
 
+import static de.caritas.cob.userservice.api.helper.CustomLocalDateTime.nowInUtc;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.verify;
@@ -7,10 +8,11 @@ import static org.mockito.Mockito.when;
 
 import de.caritas.cob.userservice.api.model.UserDoNotDisturb;
 import de.caritas.cob.userservice.api.port.out.UserDoNotDisturbRepository;
-import java.time.LocalDateTime;
+import de.caritas.cob.userservice.api.testutil.NonUtcDefaultZone;
 import java.util.Optional;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.api.extension.RegisterExtension;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -24,6 +26,9 @@ class DoNotDisturbServiceTest {
 
   private static final String USER = "user-1";
 
+  // Five hours ahead of UTC, the zone the app sends dndUntil in.
+  @RegisterExtension final NonUtcDefaultZone zone = new NonUtcDefaultZone("Etc/GMT-5");
+
   @InjectMocks private DoNotDisturbService service;
   @Mock private UserDoNotDisturbRepository repository;
 
@@ -32,10 +37,7 @@ class DoNotDisturbServiceTest {
     when(repository.findByUserId(USER))
         .thenReturn(
             Optional.of(
-                UserDoNotDisturb.builder()
-                    .userId(USER)
-                    .dndUntil(LocalDateTime.now().plusHours(1))
-                    .build()));
+                UserDoNotDisturb.builder().userId(USER).dndUntil(nowInUtc().plusHours(1)).build()));
     assertThat(service.isInDoNotDisturb(USER)).isTrue();
   }
 
@@ -46,7 +48,7 @@ class DoNotDisturbServiceTest {
             Optional.of(
                 UserDoNotDisturb.builder()
                     .userId(USER)
-                    .dndUntil(LocalDateTime.now().minusMinutes(1))
+                    .dndUntil(nowInUtc().minusMinutes(1))
                     .build()));
     assertThat(service.isInDoNotDisturb(USER)).isFalse();
   }
@@ -72,7 +74,7 @@ class DoNotDisturbServiceTest {
 
   @Test
   void getDndUntil_returnsStoredValue() {
-    var until = LocalDateTime.now().plusHours(2);
+    var until = nowInUtc().plusHours(2);
     when(repository.findByUserId(USER))
         .thenReturn(Optional.of(UserDoNotDisturb.builder().userId(USER).dndUntil(until).build()));
     assertThat(service.getDndUntil(USER)).isEqualTo(until);
@@ -81,7 +83,7 @@ class DoNotDisturbServiceTest {
   @Test
   void setDndUntil_upsertsRecord() {
     when(repository.findByUserId(USER)).thenReturn(Optional.empty());
-    var until = LocalDateTime.now().plusHours(8);
+    var until = nowInUtc().plusHours(8);
 
     service.setDndUntil(USER, until);
 
@@ -93,10 +95,7 @@ class DoNotDisturbServiceTest {
     when(repository.findByUserId(USER))
         .thenReturn(
             Optional.of(
-                UserDoNotDisturb.builder()
-                    .userId(USER)
-                    .dndUntil(LocalDateTime.now().plusHours(1))
-                    .build()));
+                UserDoNotDisturb.builder().userId(USER).dndUntil(nowInUtc().plusHours(1)).build()));
 
     service.clear(USER);
 

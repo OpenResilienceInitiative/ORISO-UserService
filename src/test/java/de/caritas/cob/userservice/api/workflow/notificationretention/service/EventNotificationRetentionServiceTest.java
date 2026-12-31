@@ -9,11 +9,12 @@ import static org.mockito.Mockito.when;
 import static org.springframework.test.util.ReflectionTestUtils.setField;
 
 import de.caritas.cob.userservice.api.port.out.EventNotificationRepository;
+import de.caritas.cob.userservice.api.testutil.NonUtcDefaultZone;
 import java.time.LocalDateTime;
-import java.time.ZoneOffset;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.api.extension.RegisterExtension;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
@@ -21,6 +22,8 @@ import org.mockito.junit.jupiter.MockitoExtension;
 
 @ExtendWith(MockitoExtension.class)
 class EventNotificationRetentionServiceTest {
+
+  @RegisterExtension final NonUtcDefaultZone zone = new NonUtcDefaultZone("Etc/GMT-5");
 
   @InjectMocks private EventNotificationRetentionService eventNotificationRetentionService;
 
@@ -34,10 +37,10 @@ class EventNotificationRetentionServiceTest {
 
   @Test
   void purge_appliesBothCutoffsFromTheConfiguredPeriods() {
-    LocalDateTime before = LocalDateTime.now(ZoneOffset.UTC);
+    LocalDateTime before = LocalDateTime.now();
 
     eventNotificationRetentionService.purgeExpiredNotifications();
-    LocalDateTime after = LocalDateTime.now(ZoneOffset.UTC);
+    LocalDateTime after = LocalDateTime.now();
 
     ArgumentCaptor<LocalDateTime> readCutoff = ArgumentCaptor.forClass(LocalDateTime.class);
     ArgumentCaptor<LocalDateTime> absoluteCutoff = ArgumentCaptor.forClass(LocalDateTime.class);

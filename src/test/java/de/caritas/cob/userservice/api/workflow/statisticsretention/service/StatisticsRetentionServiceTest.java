@@ -14,6 +14,7 @@ import static org.springframework.test.util.ReflectionTestUtils.setField;
 import de.caritas.cob.userservice.api.port.out.CommunicationStatRepository;
 import de.caritas.cob.userservice.api.port.out.ConsultantMessageStatRepository;
 import de.caritas.cob.userservice.api.port.out.StatisticsSettingChangeRepository;
+import de.caritas.cob.userservice.api.testutil.NonUtcDefaultZone;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -24,6 +25,7 @@ import java.util.Properties;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mock;
@@ -32,6 +34,8 @@ import org.springframework.core.io.ClassPathResource;
 
 @ExtendWith(MockitoExtension.class)
 class StatisticsRetentionServiceTest {
+
+  @RegisterExtension final NonUtcDefaultZone zone = new NonUtcDefaultZone("Etc/GMT-5");
 
   private static final Instant NOW = Instant.parse("2026-11-03T03:30:00Z");
 
@@ -56,7 +60,7 @@ class StatisticsRetentionServiceTest {
 
   @Test
   void purge_deletesMessageRowsOlderThanTheRetentionPeriod_inBatchesUntilNoneAreLeft() {
-    var cutoff = LocalDateTime.of(2024, 11, 2, 3, 30);
+    var cutoff = LocalDateTime.of(2024, 11, 2, 8, 30);
     when(messageStatRepository.deleteBatchSentBefore(cutoff, 1000)).thenReturn(1000, 1000, 17);
 
     service.purgeExpiredStatistics();
@@ -77,7 +81,8 @@ class StatisticsRetentionServiceTest {
   @Test
   void purge_stillPurgesCommunicationRows_whenMessageCountPurgeFails() {
     var cutoff = LocalDateTime.of(2024, 11, 2, 3, 30);
-    when(messageStatRepository.deleteBatchSentBefore(cutoff, 1000))
+    var messageCutoff = cutoff.plusHours(5);
+    when(messageStatRepository.deleteBatchSentBefore(messageCutoff, 1000))
         .thenThrow(new IllegalStateException("db down"));
 
     service.purgeExpiredStatistics();
@@ -87,7 +92,7 @@ class StatisticsRetentionServiceTest {
 
   @Test
   void purge_stopsAfterOneCall_when_fewerRowsThanTheBatchAreLeft() {
-    var cutoff = LocalDateTime.of(2024, 11, 2, 3, 30);
+    var cutoff = LocalDateTime.of(2024, 11, 2, 8, 30);
     when(messageStatRepository.deleteBatchSentBefore(cutoff, 1000)).thenReturn(0);
 
     service.purgeExpiredStatistics();

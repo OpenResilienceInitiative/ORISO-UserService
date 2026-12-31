@@ -12,6 +12,7 @@ import de.caritas.cob.userservice.api.port.out.UserRepository;
 import de.caritas.cob.userservice.api.service.accountinvite.AccountInviteStatus;
 import java.time.Clock;
 import java.time.LocalDateTime;
+import java.time.ZoneId;
 import java.util.List;
 import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
@@ -66,7 +67,10 @@ public class TenantDeletionBlockerService {
             .tenantAdmins(adminRepository.countByTenantIdAndType(tenantId, AdminType.TENANT))
             .openInvites(
                 accountInviteRepository.countOpenInvitesOfTenant(
-                    tenantId, OPEN_INVITE_STATUSES, LocalDateTime.now(clock)));
+                    tenantId,
+                    OPEN_INVITE_STATUSES,
+                    // Invite expiry is written server-local, unlike most timestamps.
+                    LocalDateTime.ofInstant(clock.instant(), ZoneId.systemDefault())));
 
     return blockers.deletable(
         blockers.getAgencies()

@@ -1,5 +1,7 @@
 package de.caritas.cob.userservice.api.workflow.deactivate.service;
 
+import static de.caritas.cob.userservice.api.helper.CustomLocalDateTime.nowInUtc;
+
 import de.caritas.cob.userservice.api.actions.chat.StopChatActionCommand;
 import de.caritas.cob.userservice.api.actions.registry.ActionsRegistry;
 import de.caritas.cob.userservice.api.model.Chat;
@@ -41,7 +43,7 @@ public class DeactivateGroupChatService {
    * already stopped.
    */
   public void deactivateStaleGroupChats() {
-    var deactivationTime = LocalDateTime.now().minusMinutes(deactivatePeriodMinutes);
+    var deactivationTime = nowInUtc().minusMinutes(deactivatePeriodMinutes);
     var transaction = new TransactionTemplate(transactionManager);
     List<Long> candidates =
         transaction.execute(

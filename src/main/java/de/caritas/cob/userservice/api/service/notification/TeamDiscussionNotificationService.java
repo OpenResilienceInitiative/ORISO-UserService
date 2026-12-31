@@ -1,5 +1,7 @@
 package de.caritas.cob.userservice.api.service.notification;
 
+import static de.caritas.cob.userservice.api.helper.CustomLocalDateTime.nowInUtc;
+
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import de.caritas.cob.userservice.api.model.Consultant;
@@ -228,7 +230,7 @@ public class TeamDiscussionNotificationService {
       return false;
     }
     NotificationRoomLevel entry = levelOpt.get();
-    if (entry.getSnoozedUntil() != null && entry.getSnoozedUntil().isAfter(LocalDateTime.now())) {
+    if (entry.getSnoozedUntil() != null && entry.getSnoozedUntil().isAfter(nowInUtc())) {
       return true;
     }
     return switch (entry.getLevel()) {

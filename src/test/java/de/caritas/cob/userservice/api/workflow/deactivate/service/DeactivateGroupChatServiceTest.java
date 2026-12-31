@@ -1,5 +1,6 @@
 package de.caritas.cob.userservice.api.workflow.deactivate.service;
 
+import static de.caritas.cob.userservice.api.helper.CustomLocalDateTime.nowInUtc;
 import static java.util.Collections.emptyList;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.atLeastOnce;
@@ -19,6 +20,7 @@ import de.caritas.cob.userservice.api.model.Chat;
 import de.caritas.cob.userservice.api.model.ConversationType;
 import de.caritas.cob.userservice.api.port.out.ChatRepository;
 import de.caritas.cob.userservice.api.service.chat.RecurringGroupStopCoordinator;
+import de.caritas.cob.userservice.api.testutil.NonUtcDefaultZone;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Optional;
@@ -26,6 +28,7 @@ import java.util.concurrent.atomic.AtomicLong;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.MethodSource;
@@ -38,6 +41,8 @@ import org.springframework.transaction.PlatformTransactionManager;
 class DeactivateGroupChatServiceTest {
 
   private static final int DEACTIVATE_PERIOD_MINUTES = 180;
+
+  @RegisterExtension final NonUtcDefaultZone zone = new NonUtcDefaultZone("Etc/GMT-5");
 
   @InjectMocks private DeactivateGroupChatService deactivateGroupChatService;
 
@@ -92,7 +97,7 @@ class DeactivateGroupChatServiceTest {
   }
 
   private static List<LocalDateTime> createUpdateDatesWithinDeactivationPeriod() {
-    LocalDateTime now = LocalDateTime.now();
+    LocalDateTime now = nowInUtc();
     LocalDateTime oneSecondWithinDeletionPeriod =
         now.minusMinutes(DEACTIVATE_PERIOD_MINUTES).plusSeconds(10);
     LocalDateTime timeInTheFuture = now.plusSeconds(20);
@@ -125,8 +130,8 @@ class DeactivateGroupChatServiceTest {
     var chat = new Chat();
     chat.setDuration(60);
     chat.setActive(true);
-    chat.setStartDate(LocalDateTime.now().minusMinutes(61));
-    chat.setUpdateDate(LocalDateTime.now());
+    chat.setStartDate(nowInUtc().minusMinutes(61));
+    chat.setUpdateDate(nowInUtc());
     givenActiveChats(chat);
     when(this.actionsRegistry.buildContainerForType(Chat.class))
         .thenReturn(commandMockProvider.getActionContainer(Chat.class));
@@ -136,12 +141,28 @@ class DeactivateGroupChatServiceTest {
     verify(this.commandMockProvider.getActionMock(StopChatActionCommand.class)).execute(chat);
   }
 
+  /** ORISO-UserService#1158: chat dates are UTC, so a running chat must not look overdue. */
+  @Test
+  void deactivateStaleGroupChats_Should_keepARunningChat_When_theServerZoneIsNotUtc() {
+    setField(deactivateGroupChatService, "deactivatePeriodMinutes", 0L);
+    var chat = new Chat();
+    chat.setDuration(60);
+    chat.setActive(true);
+    chat.setStartDate(nowInUtc().minusMinutes(30));
+    givenActiveChats(chat);
+
+    this.deactivateGroupChatService.deactivateStaleGroupChats();
+
+    verifyNoMoreInteractions(
+        this.actionsRegistry, this.commandMockProvider.getActionMock(StopChatActionCommand.class));
+  }
+
   @Test
   void deactivateStaleGroupChats_Should_leaveInternalTeamChatsAlone_When_theyAreLongOverdue() {
     var internalChat = new Chat();
     internalChat.setDuration(60);
     internalChat.setActive(true);
-    internalChat.setUpdateDate(LocalDateTime.now().minusDays(30));
+    internalChat.setUpdateDate(nowInUtc().minusDays(30));
     internalChat.setConversationType(ConversationType.INTERNAL_GROUP);
     givenActiveChats(internalChat);
 
@@ -161,7 +182,7 @@ class DeactivateGroupChatServiceTest {
     var chat = new Chat();
     chat.setDuration(60);
     chat.setActive(true);
-    chat.setUpdateDate(LocalDateTime.now().minusDays(30));
+    chat.setUpdateDate(nowInUtc().minusDays(30));
     chat.setConversationType(conversationType);
     givenActiveChats(chat);
     when(this.actionsRegistry.buildContainerForType(Chat.class))
@@ -181,7 +202,7 @@ class DeactivateGroupChatServiceTest {
     var legacyChat = new Chat();
     legacyChat.setDuration(60);
     legacyChat.setActive(true);
-    legacyChat.setUpdateDate(LocalDateTime.now().minusDays(30));
+    legacyChat.setUpdateDate(nowInUtc().minusDays(30));
     givenActiveChats(legacyChat);
     when(this.actionsRegistry.buildContainerForType(Chat.class))
         .thenReturn(commandMockProvider.getActionContainer(Chat.class));
@@ -257,7 +278,7 @@ class DeactivateGroupChatServiceTest {
     var chat = overdueChat(5L);
     givenActiveChats(chat);
     var rescheduled = overdueChat(5L);
-    rescheduled.setStartDate(LocalDateTime.now().plusDays(1));
+    rescheduled.setStartDate(nowInUtc().plusDays(1));
     when(this.chatRepository.findByIdForUpdate(5L)).thenReturn(Optional.of(rescheduled));
 
     this.deactivateGroupChatService.deactivateStaleGroupChats();
@@ -281,12 +302,12 @@ class DeactivateGroupChatServiceTest {
     chat.setId(id);
     chat.setDuration(60);
     chat.setActive(true);
-    chat.setUpdateDate(LocalDateTime.now().minusDays(30));
+    chat.setUpdateDate(nowInUtc().minusDays(30));
     return chat;
   }
 
   private static List<LocalDateTime> createOverdueUpdateDates() {
-    LocalDateTime now = LocalDateTime.now();
+    LocalDateTime now = nowInUtc();
     LocalDateTime oneDeletionPeriodAgo =
         now.minusMinutes(DEACTIVATE_PERIOD_MINUTES).minusMinutes(120);
     LocalDateTime timeLongInThePast = oneDeletionPeriodAgo.minusMinutes(10);
