@@ -96,7 +96,8 @@ public class GroupsAtOtherCentres {
    * What is decided about a counsellor's groups before the account is marked for deletion.
    *
    * @param handsOver whether groups at another Träger's centre are handed over, not deleted
-   * @param ownGroups the groups known to be at centres of the counsellor's own Träger only
+   * @param ownGroups the groups known to be at centres of the counsellor's own Träger only, and
+   *     without a counsellor of another Träger, who would get the group once its centre is purged
    */
   public record Decision(boolean handsOver, Set<Long> ownGroups) {}
 
@@ -141,6 +142,7 @@ public class GroupsAtOtherCentres {
           found.centres().entrySet().stream()
               .filter(group -> !isElsewhere(group.getValue(), tenantByCentre, found.ownTenant()))
               .map(Map.Entry::getKey)
+              .filter(group -> !found.withOthers().contains(group))
               .collect(Collectors.toSet()));
     } catch (RuntimeException failure) {
       log.warn(
@@ -152,8 +154,13 @@ public class GroupsAtOtherCentres {
     }
   }
 
-  /** The counsellor's groups that may be handed over, each with its centres. */
-  private record Found(boolean handsOver, Long ownTenant, Map<Long, List<Long>> centres) {}
+  /**
+   * The counsellor's groups that may be handed over, each with its centres.
+   *
+   * @param withOthers those a counsellor of another Träger belongs to
+   */
+  private record Found(
+      boolean handsOver, Long ownTenant, Map<Long, List<Long>> centres, Set<Long> withOthers) {}
 
   private Found find(String leavingId, boolean withItsUnit) {
     var handsOver =
@@ -168,7 +175,7 @@ public class GroupsAtOtherCentres {
             : List.<Chat>of();
     var ownTenant = owned.isEmpty() ? null : owned.getFirst().getChatOwner().getTenantId();
     if (ownTenant == null) {
-      return new Found(handsOver, null, Map.of());
+      return new Found(handsOver, null, Map.of(), Set.of());
     }
     var centres = centresOf(owned);
     return new Found(
@@ -177,7 +184,34 @@ public class GroupsAtOtherCentres {
         owned.stream()
             .collect(
                 Collectors.toMap(
-                    Chat::getId, group -> centres.getOrDefault(group.getId(), List.of()))));
+                    Chat::getId, group -> centres.getOrDefault(group.getId(), List.of()))),
+        withCounsellorsOfOthers(owned, ownTenant));
+  }
+
+  /**
+   * The centre may be purged before the account is deleted; these groups are then handed over. An
+   * account marked for deletion counts too, it may be restored. The case of a private chat goes to
+   * a remaining participant as soon as its owner is marked, see {@code MembersOnlyRevocation}.
+   */
+  private Set<Long> withCounsellorsOfOthers(List<Chat> owned, Long ownTenant) {
+    var groups = owned.stream().filter(group -> !group.isMembersOnly()).map(Chat::getId).toList();
+    if (groups.isEmpty()) {
+      return Set.of();
+    }
+    var roster = participantRepository.findBySeriesIdInOrderById(groups);
+    var members =
+        roster.stream().map(GroupChatParticipant::getConsultantId).collect(Collectors.toSet());
+    // A Träger admin may be the one who deletes, and does not see another Träger's counsellors.
+    var others =
+        TenantContext.supplyAcrossTenants(() -> consultantRepository.findAllById(members)).stream()
+            .filter(
+                member -> member.getTenantId() != null && !ownTenant.equals(member.getTenantId()))
+            .map(Consultant::getId)
+            .collect(Collectors.toSet());
+    return roster.stream()
+        .filter(row -> others.contains(row.getConsultantId()))
+        .map(GroupChatParticipant::getSeriesId)
+        .collect(Collectors.toSet());
   }
 
   /**

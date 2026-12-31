@@ -519,6 +519,59 @@ class GroupsAtOtherCentresTest {
         .isFalse();
   }
 
+  /**
+   * The centre is the owner's own when the account is marked, and purged before the account goes: a
+   * member from another Träger then gets the group, and needs its technical session.
+   */
+  @Test
+  void theTechnicalSessionOfAnOwnGroupStaysAtMarking_When_aMemberOfAnotherTraegerMayGetItLater() {
+    ownsTheChat();
+    var technical = technicalSession();
+    when(centreTenants.of(any())).thenReturn(Map.of(CENTRE, 1L));
+    member(consultant("own-colleague", 1L), ParticipantRole.CO_MODERATOR);
+    assertThat(groups.keepsTechnicalSession(technical, leaving, groups.decide("leaving", true)))
+        .isFalse();
+
+    member(colleague, ParticipantRole.PARTICIPANT);
+    assertThat(groups.keepsTechnicalSession(technical, leaving, groups.decide("leaving", true)))
+        .isTrue();
+
+    var systemUser = new User();
+    systemUser.setUserId("group-chat-system-2");
+    when(users.findByUserIdAndDeleteDateIsNull("group-chat-system-2"))
+        .thenReturn(Optional.of(systemUser));
+    centreIsGone();
+    assertThat(handOver()).isEmpty();
+    verify(takeover).takeOver(CHAT, leaving, "colleague");
+    assertThat(technical.getConsultant()).isSameAs(colleague);
+    assertThat(technical.getTenantId()).isEqualTo(2L);
+  }
+
+  /** A Träger admin may delete a centre too, and does not see another Träger's counsellors. */
+  @Test
+  void membersOfAnotherTraegerCountAtMarking_When_aTraegerAdminDeletesTheCentre() {
+    TenantContext.setCurrentTenant(1L);
+    ownsTheChat();
+    when(centreTenants.of(any())).thenReturn(Map.of(CENTRE, 1L));
+    member(colleague, ParticipantRole.PARTICIPANT);
+    when(consultants.findAllById(any()))
+        .thenAnswer(call -> TenantContext.isTechnicalOrSuperAdminContext() ? members : List.of());
+
+    assertThat(groups.decide("leaving", true).ownGroups()).isEmpty();
+    assertThat(TenantContext.getCurrentTenant()).isEqualTo(1L);
+  }
+
+  /** The case of a private chat already goes to a remaining participant when it is marked. */
+  @Test
+  void aPrivateOwnChatIsNotHeldForItsMembersOfAnotherTraeger() {
+    ownsTheChat();
+    chat.setMembersOnly(true);
+    when(centreTenants.of(any())).thenReturn(Map.of(CENTRE, 1L));
+    member(colleague, ParticipantRole.PARTICIPANT);
+
+    assertThat(groups.decide("leaving", true).ownGroups()).containsExactly(CHAT);
+  }
+
   /** No centre of another Träger, so no takeover: the session goes with the marking, as before. */
   @Test
   void theTechnicalSessionOfAGroupWithoutCentreGoesAtMarking() {

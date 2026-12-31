@@ -140,7 +140,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.aop.framework.ProxyFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
@@ -410,13 +410,13 @@ class StaffAccountDeletionMariaDbIT {
 
   /**
    * ORISO-Frontend#3066: a circle at a centre of another Träger goes to a counsellor there, its
-   * technical session moves along, and the leaving counsellor's row can then be deleted.
+   * technical session moves along, and the leaving counsellor's row can then be deleted. So it is
+   * with a circle at a centre of the owner's own Träger that is purged after the marking.
    */
   @ParameterizedTest
-  @EnumSource(
-      value = StaffCircleRule.class,
-      names = {"TAKEOVER_PROPOSED", "ALWAYS_DELETE"})
-  void aCircleAtAnotherTraegersCentreIsHandedOver_andTheAccountCanGo(StaffCircleRule rule) {
+  @CsvSource({"TAKEOVER_PROPOSED, 8, 8", "ALWAYS_DELETE, 8, 8", "ALWAYS_DELETE, 7, -1"})
+  void aCircleAtAnotherTraegersCentreIsHandedOver_andTheAccountCanGo(
+      StaffCircleRule rule, Long centreOfAtMarking, Long centreOfAtDeletion) {
     when(deletionSettings.circleRuleForStaffDeletion()).thenReturn(rule);
     long otherCentre = 2975L;
     long otherTenant = 8L;
@@ -453,7 +453,9 @@ class StaffAccountDeletionMariaDbIT {
         "UPDATE session SET user_id = :system WHERE id = :id",
         Map.of("system", systemUserRow(systemUser, TENANT), "id", technicalId));
     var centreTenants = mock(CentreTenants.class);
-    when(centreTenants.of(any())).thenReturn(Map.of(otherCentre, otherTenant));
+    when(centreTenants.of(any()))
+        .thenReturn(
+            Map.of(otherCentre, centreOfAtMarking), Map.of(otherCentre, centreOfAtDeletion));
     var membership = mock(GroupChatMembershipService.class);
     when(membership.isMemberInRoom(anyString(), any())).thenReturn(Optional.of(false));
     when(membership.ensureOwnerCanInvite(any(), any())).thenReturn(true);
@@ -475,9 +477,19 @@ class StaffAccountDeletionMariaDbIT {
             chatRooms);
     var groups = groupsAtOtherCentres(centreTenants, takeover);
     var errors = new ArrayList<DeletionWorkflowError>();
-    // As in the nightly run: the account is marked already, here together with its Träger.
+    // As in the nightly run: the account is marked already, here by an admin of its Träger, who
+    // does not see the counsellors of another.
+    TenantContext.setCurrentTenant(TENANT);
     var decision = groups.decide(A, true);
-    assertThat(decision.ownGroups()).isEmpty();
+    assertThat(
+            transactions.<Boolean>execute(
+                ignored ->
+                    groups.keepsTechnicalSession(
+                        sessions.findById(technicalId).orElseThrow(),
+                        consultants.findById(A).orElseThrow(),
+                        decision)))
+        .isTrue();
+    TenantContext.setCurrentTenant(TenantContext.TECHNICAL_TENANT_ID);
     transactions.executeWithoutResult(
         ignored -> {
           due(A, NOW.minusMinutes(1), null);
