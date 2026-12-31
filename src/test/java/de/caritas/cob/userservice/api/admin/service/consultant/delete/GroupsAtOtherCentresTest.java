@@ -12,7 +12,6 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
-import de.caritas.cob.userservice.api.adapters.matrix.MatrixIdentifierRedactor;
 import de.caritas.cob.userservice.api.admin.service.agency.CentreTenants;
 import de.caritas.cob.userservice.api.model.Chat;
 import de.caritas.cob.userservice.api.model.Consultant;
@@ -31,6 +30,7 @@ import de.caritas.cob.userservice.api.port.out.ConsultantAgencyRepository;
 import de.caritas.cob.userservice.api.port.out.ConsultantRepository;
 import de.caritas.cob.userservice.api.port.out.DeletionAuditLogRepository;
 import de.caritas.cob.userservice.api.port.out.GroupChatParticipantRepository;
+import de.caritas.cob.userservice.api.port.out.MatrixLogScrubber;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
 import de.caritas.cob.userservice.api.port.out.UserChatRepository;
 import de.caritas.cob.userservice.api.port.out.UserRepository;
@@ -94,7 +94,7 @@ class GroupsAtOtherCentresTest {
   private final ConsultantRepository consultants = mock(ConsultantRepository.class);
   private final UserChatRepository adviceSeekers = mock(UserChatRepository.class);
   private final DeletionAuditLogRepository deletionLog = mock(DeletionAuditLogRepository.class);
-  private final MatrixIdentifierRedactor redactor = mock(MatrixIdentifierRedactor.class);
+  private final MatrixLogScrubber logScrubber = mock(MatrixLogScrubber.class);
   private final List<GroupChatParticipant> roster = new ArrayList<>();
   private final List<Consultant> members = new ArrayList<>();
 
@@ -116,7 +116,7 @@ class GroupsAtOtherCentresTest {
           new GroupChatConsultantAccess(rosters, scopes, new MembersOnlyChatAccess(chats, rosters)),
           consultants,
           new GoneCentreTies(consultants, staff, adviceSeekers, deletionLog),
-          redactor);
+          logScrubber);
 
   private final Consultant leaving = consultant("leaving", 1L);
   private final Consultant colleague = consultant("colleague", 2L);
@@ -134,7 +134,7 @@ class GroupsAtOtherCentresTest {
     when(rows.lockActiveConsultant("colleague")).thenReturn(colleague);
     when(chats.findByIdForUpdate(CHAT)).thenReturn(Optional.of(chat));
     when(takeover.takeOver(CHAT, leaving, "colleague")).thenReturn(chat);
-    when(redactor.scrub(any()))
+    when(logScrubber.scrub(any()))
         .thenAnswer(call -> ((String) call.getArgument(0)).replace("@anna:oriso", "mx#1"));
   }
 

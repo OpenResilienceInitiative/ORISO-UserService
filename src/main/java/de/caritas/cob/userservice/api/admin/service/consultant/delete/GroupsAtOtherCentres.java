@@ -3,7 +3,6 @@ package de.caritas.cob.userservice.api.admin.service.consultant.delete;
 import static de.caritas.cob.userservice.api.helper.CustomLocalDateTime.nowInUtc;
 import static de.caritas.cob.userservice.api.workflow.delete.model.DeletionSourceType.CONSULTANT;
 
-import de.caritas.cob.userservice.api.adapters.matrix.MatrixIdentifierRedactor;
 import de.caritas.cob.userservice.api.admin.service.agency.CentreTenants;
 import de.caritas.cob.userservice.api.admin.service.asker.GroupChatSystemAccounts;
 import de.caritas.cob.userservice.api.model.Chat;
@@ -19,6 +18,7 @@ import de.caritas.cob.userservice.api.port.out.ChatRepository;
 import de.caritas.cob.userservice.api.port.out.ConsultantAgencyRepository;
 import de.caritas.cob.userservice.api.port.out.ConsultantRepository;
 import de.caritas.cob.userservice.api.port.out.GroupChatParticipantRepository;
+import de.caritas.cob.userservice.api.port.out.MatrixLogScrubber;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
 import de.caritas.cob.userservice.api.port.out.UserRepository;
 import de.caritas.cob.userservice.api.service.chat.CircleTakeoverService;
@@ -90,7 +90,7 @@ public class GroupsAtOtherCentres {
   private final GroupChatConsultantAccess consultantAccess;
   private final ConsultantRepository consultantRepository;
   private final GoneCentreTies goneCentreTies;
-  private final MatrixIdentifierRedactor redactor;
+  private final MatrixLogScrubber logScrubber;
 
   /**
    * What is decided about a counsellor's groups before the account is marked for deletion.
@@ -538,7 +538,7 @@ public class GroupsAtOtherCentres {
 
   /** A message from the takeover can name a Matrix account, which names a person. */
   private String describe(RuntimeException failure) {
-    return failure.getClass().getSimpleName() + ": " + redactor.scrub(failure.getMessage());
+    return failure.getClass().getSimpleName() + ": " + logScrubber.scrub(failure.getMessage());
   }
 
   private static DeletionWorkflowError kept(Chat chat, Kept why) {

@@ -60,6 +60,7 @@ import de.caritas.cob.userservice.api.port.out.ConsultantRepository;
 import de.caritas.cob.userservice.api.port.out.DeletionAuditLogRepository;
 import de.caritas.cob.userservice.api.port.out.GroupChatMatrixCleanupTaskRepository;
 import de.caritas.cob.userservice.api.port.out.GroupChatParticipantRepository;
+import de.caritas.cob.userservice.api.port.out.MatrixLogScrubber;
 import de.caritas.cob.userservice.api.port.out.SessionDataRepository;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
 import de.caritas.cob.userservice.api.port.out.SessionSupervisorRepository;
@@ -622,7 +623,7 @@ class StaffAccountDeletionMariaDbIT {
             new MembersOnlyChatAccess(chats, participants)),
         consultants,
         new GoneCentreTies(consultants, consultantAgencies, userChats, deletionLog),
-        mock(MatrixIdentifierRedactor.class));
+        mock(MatrixLogScrubber.class));
   }
 
   /** The team chat passes to the other Träger by a transfer of primary ownership. */
