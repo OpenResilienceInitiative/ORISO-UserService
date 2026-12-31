@@ -15,11 +15,14 @@ import de.caritas.cob.userservice.api.port.out.AdminAgencyRepository;
 import de.caritas.cob.userservice.api.port.out.AdminRepository;
 import de.caritas.cob.userservice.api.port.out.ConsultantAgencyRepository;
 import de.caritas.cob.userservice.api.port.out.ConsultantRepository;
+import de.caritas.cob.userservice.api.port.out.DeletionAuditLogRepository;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
 import de.caritas.cob.userservice.api.port.out.UserAgencyRepository;
 import de.caritas.cob.userservice.api.port.out.UserRepository;
 import de.caritas.cob.userservice.api.service.agency.AgencyService;
 import de.caritas.cob.userservice.api.tenant.TenantContext;
+import de.caritas.cob.userservice.api.workflow.delete.model.DeletionAuditOutcome;
+import de.caritas.cob.userservice.api.workflow.delete.model.DeletionAuditTargetType;
 import jakarta.persistence.criteria.CriteriaBuilder;
 import jakarta.persistence.criteria.CriteriaQuery;
 import jakarta.persistence.criteria.Predicate;
@@ -60,6 +63,7 @@ public class AdminScope {
   private final @NonNull UserRepository userRepository;
   private final @NonNull SessionRepository sessionRepository;
   private final @NonNull UserAgencyRepository userAgencyRepository;
+  private final @NonNull DeletionAuditLogRepository deletionAuditLogRepository;
 
   @Value("${multitenancy.enabled:true}")
   private boolean multitenancyEnabled;
@@ -116,6 +120,15 @@ public class AdminScope {
       return new RemovedAgenciesTarget(ids);
     }
 
+    /**
+     * A Beratungsstelle whose contents are deleted with it. Stricter than {@link #removedAgencies}:
+     * one AgencyService does not return passes only if the deletion log records it for the caller's
+     * Träger.
+     */
+    static Target deletedAgency(Long id) {
+      return new DeletedAgencyTarget(id);
+    }
+
     /** A Träger as a whole, e.g. to create or list its Träger admins. */
     static Target tenant(Long id) {
       return new TenantTarget(id);
@@ -140,6 +153,8 @@ public class AdminScope {
   private record AgenciesTarget(Collection<Long> ids) implements Target {}
 
   private record RemovedAgenciesTarget(Collection<Long> ids) implements Target {}
+
+  private record DeletedAgencyTarget(Long id) implements Target {}
 
   private record TenantTarget(Long id) implements Target {}
 
@@ -221,6 +236,7 @@ public class AdminScope {
           case AccountTarget account -> mayReadAccount(reach, account.id());
           case AgenciesTarget agencies -> mayUseAgencies(reach, agencies.ids(), false);
           case RemovedAgenciesTarget removed -> mayUseAgencies(reach, removed.ids(), true);
+          case DeletedAgencyTarget deleted -> mayDeleteAgency(reach, deleted.id());
             // Only the platform, returned above, may target an unnamed Träger.
           case TenantTarget tenant ->
               tenant.id() != null
@@ -294,6 +310,29 @@ public class AdminScope {
                 .map(AgencyDTO::getId)
                 .collect(Collectors.toSet())
                 .containsAll(requested));
+  }
+
+  private boolean mayDeleteAgency(Reach reach, Long agencyId) {
+    if (reach instanceof Agencies agencies) {
+      return agencies.ids().contains(agencyId);
+    }
+    var known = agencyService.getAgenciesWithoutCaching(List.of(agencyId));
+    return known.isEmpty()
+        ? isRecordedAsDeletedOf(agencyId, reach.tenantId())
+        : known.stream().allMatch(agency -> isTenantReach(reach, agency.getTenantId()));
+  }
+
+  /**
+   * For a Beratungsstelle that is purged already: the deletion log names this Träger for it, and no
+   * other one.
+   */
+  private boolean isRecordedAsDeletedOf(Long agencyId, Long tenantId) {
+    var targetId = String.valueOf(agencyId);
+    var deleted = List.of(DeletionAuditOutcome.SCHEDULED, DeletionAuditOutcome.EXECUTED);
+    return deletionAuditLogRepository.existsByTargetTypeAndTargetIdAndTenantIdAndOutcomeIn(
+            DeletionAuditTargetType.AGENCY, targetId, tenantId, deleted)
+        && !deletionAuditLogRepository.existsByTargetTypeAndTargetIdAndTenantIdNotAndOutcomeIn(
+            DeletionAuditTargetType.AGENCY, targetId, tenantId, deleted);
   }
 
   private boolean mayActOnPlaced(Reach reach, PlacedTarget placed) {

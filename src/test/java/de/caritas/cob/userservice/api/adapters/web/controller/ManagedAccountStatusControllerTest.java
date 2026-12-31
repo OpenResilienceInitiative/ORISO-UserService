@@ -107,7 +107,8 @@ class ManagedAccountStatusControllerTest {
             mock(AgencyService.class),
             users,
             sessions,
-            userAgencies);
+            userAgencies,
+            mock(de.caritas.cob.userservice.api.port.out.DeletionAuditLogRepository.class));
     ReflectionTestUtils.setField(scope, "multitenancyEnabled", true);
     lifecycle =
         new AccountInactivityService(

@@ -70,7 +70,8 @@ class AdminLogsSingleTenantQueryTest {
             mock(AgencyService.class),
             mock(UserRepository.class),
             mock(SessionRepository.class),
-            mock(UserAgencyRepository.class));
+            mock(UserAgencyRepository.class),
+            mock(de.caritas.cob.userservice.api.port.out.DeletionAuditLogRepository.class));
     ReflectionTestUtils.setField(adminScope, "multitenancyEnabled", false);
     TenantService tenantService = mock(TenantService.class);
     when(tenantService.isMultitenancyEnabled()).thenReturn(false);

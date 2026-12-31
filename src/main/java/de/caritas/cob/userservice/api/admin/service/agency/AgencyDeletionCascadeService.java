@@ -170,8 +170,8 @@ public class AgencyDeletionCascadeService {
 
   /**
    * The Träger the Beratungsstelle belongs to, as AgencyService has it. A Träger admin's own Träger
-   * stands in, unconfirmed, for a Beratungsstelle AgencyService does not return: {@link #assertMay}
-   * lets it pass, and it may be another Träger's.
+   * stands in, unconfirmed, for a purged Beratungsstelle AgencyService does not return: {@link
+   * #assertMay} lets it pass on the deletion log, and the deletion stays in that Träger.
    */
   private CentreOwner ownerOf(Long agencyId) {
     var acting = TenantContext.getCurrentTenant();
@@ -192,7 +192,7 @@ public class AgencyDeletionCascadeService {
 
   private void assertMay(Long agencyId) {
     // The Beratungsstelle is already marked in AgencyService when the cascade runs.
-    adminScope.assertMay(Target.removedAgencies(List.of(agencyId)));
+    adminScope.assertMay(Target.deletedAgency(agencyId));
   }
 
   private long deleteGroupChats(Long agencyId, List<AgencyDeletionFailureDTO> failures) {

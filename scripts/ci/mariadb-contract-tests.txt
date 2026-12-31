@@ -49,3 +49,4 @@ standard GuestRegistrationTypeQueriesMariaDbIT
 standard StaffAccountDeletionMariaDbIT
 standard ChatRoomStateRepairMariaDbIT
 standard MembersOnlyRevocationMariaDbIT
+standard InvitationRemovalRequeueMariaDbIT

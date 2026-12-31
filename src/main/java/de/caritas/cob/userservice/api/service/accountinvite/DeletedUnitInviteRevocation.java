@@ -6,6 +6,7 @@ import de.caritas.cob.userservice.api.port.out.AgencyInviteLinkRepository;
 import de.caritas.cob.userservice.api.port.out.DeletionAuditLogRepository;
 import de.caritas.cob.userservice.api.service.agencyinvitelink.DirectInvitationExpiryService;
 import de.caritas.cob.userservice.api.service.agencyinvitelink.InviteLinkStatus;
+import de.caritas.cob.userservice.api.tenant.TenantContext;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionAuditOutcome;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionAuditTargetType;
 import java.time.LocalDateTime;
@@ -61,16 +62,24 @@ public class DeletedUnitInviteRevocation {
 
   /**
    * Invites and links of one deletion commit or roll back together, on every path: the transaction
-   * is opened here, not by an annotation a call through {@code this} would bypass.
+   * is opened here, not by an annotation a call through {@code this} would bypass. A call made
+   * within one Träger takes only that Träger's rows; the deletion report and the background jobs
+   * carry no Träger and take all rows of the Beratungsstelle.
    */
   public Revoked revokeForAgency(Long agencyId) {
     if (agencyId == null) {
       return Revoked.NOTHING;
     }
+    Long tenantId = actingTraeger();
     return inOneTransaction(
         now -> {
-          int revoked = invites.revokeOpenInvitesOfUnit(null, agencyId, OPEN, AGENCY_DELETED, now);
-          int switchedOff = switchOff(links.findByAgencyIdAndStatus(agencyId, active()), now);
+          int revoked =
+              invites.revokeOpenInvitesOfUnit(tenantId, agencyId, OPEN, AGENCY_DELETED, now);
+          var activeLinks =
+              tenantId == null
+                  ? links.findByAgencyIdAndStatus(agencyId, active())
+                  : links.findByAgencyIdAndTenantIdAndStatus(agencyId, tenantId, active());
+          int switchedOff = switchOff(activeLinks, now);
           return logged(new Revoked(revoked, switchedOff), "Beratungsstelle", agencyId);
         });
   }
@@ -86,6 +95,10 @@ public class DeletedUnitInviteRevocation {
           int switchedOff = switchOff(links.findByTenantIdAndStatus(tenantId, active()), now);
           return logged(new Revoked(revoked, switchedOff), "Träger", tenantId);
         });
+  }
+
+  private static Long actingTraeger() {
+    return TenantContext.isTechnicalOrSuperAdminContext() ? null : TenantContext.getCurrentTenant();
   }
 
   private Revoked inOneTransaction(java.util.function.Function<LocalDateTime, Revoked> work) {

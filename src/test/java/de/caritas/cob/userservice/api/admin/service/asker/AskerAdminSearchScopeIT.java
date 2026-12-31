@@ -146,7 +146,8 @@ class AskerAdminSearchScopeIT {
                 mock(AgencyService.class),
                 mock(UserRepository.class),
                 sessionRepository,
-                userAgencyRepository));
+                userAgencyRepository,
+                mock(de.caritas.cob.userservice.api.port.out.DeletionAuditLogRepository.class)));
     doReturn(reach).when(scope).current();
     var service =
         new AskerAdminSearchService(

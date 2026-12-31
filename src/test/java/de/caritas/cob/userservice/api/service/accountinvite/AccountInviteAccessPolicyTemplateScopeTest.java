@@ -63,7 +63,9 @@ class AccountInviteAccessPolicyTemplateScopeTest {
             agencyService,
             userRepository,
             sessionRepository,
-            userAgencyRepository);
+            userAgencyRepository,
+            org.mockito.Mockito.mock(
+                de.caritas.cob.userservice.api.port.out.DeletionAuditLogRepository.class));
     ReflectionTestUtils.setField(adminScope, "multitenancyEnabled", true);
     policy = new AccountInviteAccessPolicy(caller, adminScope);
     caller.setUserId("caller");
