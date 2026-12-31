@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.jupiter.params.provider.Arguments.arguments;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -33,6 +34,7 @@ import de.caritas.cob.userservice.api.port.out.SessionRepository;
 import de.caritas.cob.userservice.api.port.out.UserAgencyRepository;
 import de.caritas.cob.userservice.api.port.out.UserRepository;
 import de.caritas.cob.userservice.api.service.agency.AgencyService;
+import de.caritas.cob.userservice.api.workflow.delete.model.DeletionAuditTargetType;
 import java.time.LocalDateTime;
 import java.util.Arrays;
 import java.util.List;
@@ -67,6 +69,7 @@ class AdminScopeTest {
   @Mock private UserRepository userRepository;
   @Mock private SessionRepository sessionRepository;
   @Mock private UserAgencyRepository userAgencyRepository;
+  @Mock private de.caritas.cob.userservice.api.port.out.DeletionAuditLogRepository deletionLog;
 
   private final AuthenticatedUser caller = new AuthenticatedUser();
   private AdminScope adminScope;
@@ -83,7 +86,8 @@ class AdminScopeTest {
             agencyService,
             userRepository,
             sessionRepository,
-            userAgencyRepository);
+            userAgencyRepository,
+            deletionLog);
     ReflectionTestUtils.setField(adminScope, "multitenancyEnabled", true);
     caller.setUserId(CALLER);
   }
@@ -377,6 +381,37 @@ class AdminScopeTest {
     assertThatCode(() -> adminScope.assertMay(Target.removedAgencies(List.of(10L, 99L))))
         .doesNotThrowAnyException();
     assertThatThrownBy(() -> adminScope.assertMay(Target.removedAgencies(List.of(10L, 20L))))
+        .isInstanceOf(ForbiddenException.class);
+  }
+
+  @Test
+  void assertMay_Should_RequireStricterOwnership_When_AnAgencyIsDeleted() {
+    actAs(4L, UserRole.TENANT_ADMIN, UserRole.AGENCY_ADMIN, UserRole.USER_ADMIN);
+    givenAgencies(agency(10L, 4L), agency(20L, 5L));
+
+    assertThatCode(() -> adminScope.assertMay(Target.deletedAgency(10L)))
+        .doesNotThrowAnyException();
+    assertThatThrownBy(() -> adminScope.assertMay(Target.deletedAgency(20L)))
+        .isInstanceOf(ForbiddenException.class);
+    assertThatThrownBy(() -> adminScope.assertMay(Target.deletedAgency(99L)))
+        .isInstanceOf(ForbiddenException.class);
+  }
+
+  @Test
+  void assertMay_Should_LetAPurgedAgencyGo_When_TheDeletionLogNamesOnlyTheCallersTenant() {
+    actAs(4L, UserRole.TENANT_ADMIN, UserRole.AGENCY_ADMIN, UserRole.USER_ADMIN);
+    givenAgencies();
+    when(deletionLog.existsByTargetTypeAndTargetIdAndTenantIdAndOutcomeIn(
+            eq(DeletionAuditTargetType.AGENCY), eq("99"), eq(4L), any()))
+        .thenReturn(true);
+
+    assertThatCode(() -> adminScope.assertMay(Target.deletedAgency(99L)))
+        .doesNotThrowAnyException();
+
+    when(deletionLog.existsByTargetTypeAndTargetIdAndTenantIdNotAndOutcomeIn(
+            eq(DeletionAuditTargetType.AGENCY), eq("99"), eq(4L), any()))
+        .thenReturn(true);
+    assertThatThrownBy(() -> adminScope.assertMay(Target.deletedAgency(99L)))
         .isInstanceOf(ForbiddenException.class);
   }
 

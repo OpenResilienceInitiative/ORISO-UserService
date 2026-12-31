@@ -10,6 +10,18 @@ public interface DeletionAuditLogRepository extends JpaRepository<DeletionAuditL
   boolean existsByTargetTypeAndTargetIdAndOutcome(
       DeletionAuditTargetType targetType, String targetId, DeletionAuditOutcome outcome);
 
+  boolean existsByTargetTypeAndTargetIdAndTenantIdAndOutcomeIn(
+      DeletionAuditTargetType targetType,
+      String targetId,
+      Long tenantId,
+      java.util.Collection<DeletionAuditOutcome> outcomes);
+
+  boolean existsByTargetTypeAndTargetIdAndTenantIdNotAndOutcomeIn(
+      DeletionAuditTargetType targetType,
+      String targetId,
+      Long tenantId,
+      java.util.Collection<DeletionAuditOutcome> outcomes);
+
   /**
    * Träger the deletion log reports as deleted that still hold an open invite or an active invite
    * link: a revocation at report time that failed (ORISO-Admin#1522, review of #1675).

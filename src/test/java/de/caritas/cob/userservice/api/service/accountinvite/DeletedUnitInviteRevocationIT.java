@@ -9,6 +9,7 @@ import de.caritas.cob.userservice.api.port.out.AgencyInviteLinkRepository;
 import de.caritas.cob.userservice.api.service.accountinvite.allocation.IdAllocationMode;
 import de.caritas.cob.userservice.api.service.agencyinvitelink.DirectInvitationExpiryService;
 import de.caritas.cob.userservice.api.service.agencyinvitelink.InviteLinkStatus;
+import de.caritas.cob.userservice.api.tenant.TenantContext;
 import java.time.LocalDateTime;
 import java.util.UUID;
 import org.junit.jupiter.api.AfterEach;
@@ -98,6 +99,26 @@ class DeletedUnitInviteRevocationIT {
     revocation.revokeForAgency(AGENCY);
 
     assertThat(reload(inProgress).getStatus()).isEqualTo(AccountInviteStatus.EMAIL_SENT);
+  }
+
+  @Test
+  void withinATenant_Should_TakeOnlyThatTenantsRows() {
+    AccountInvite own = invite(TENANT, AGENCY, AccountInviteStatus.EMAIL_SENT);
+    AccountInvite other = invite(OTHER_TENANT, AGENCY, AccountInviteStatus.EMAIL_SENT);
+    AgencyInviteLink ownLink = link(TENANT, AGENCY, InviteLinkStatus.ACTIVE, null);
+    AgencyInviteLink otherLink = link(OTHER_TENANT, AGENCY, InviteLinkStatus.ACTIVE, null);
+
+    TenantContext.setCurrentTenant(TENANT);
+    try {
+      revocation.revokeForAgency(AGENCY);
+    } finally {
+      TenantContext.clear();
+    }
+
+    assertThat(reload(own).getStatus()).isEqualTo(AccountInviteStatus.REVOKED);
+    assertThat(reload(other).getStatus()).isEqualTo(AccountInviteStatus.EMAIL_SENT);
+    assertThat(status(ownLink)).isEqualTo(InviteLinkStatus.DISABLED.name());
+    assertThat(status(otherLink)).isEqualTo(InviteLinkStatus.ACTIVE.name());
   }
 
   @Test

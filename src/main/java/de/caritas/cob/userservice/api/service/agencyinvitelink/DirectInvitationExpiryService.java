@@ -11,6 +11,7 @@ import de.caritas.cob.userservice.api.port.out.SessionAppointmentRepository;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
 import de.caritas.cob.userservice.api.port.out.UserRepository;
 import de.caritas.cob.userservice.api.service.archive.SessionArchiveService;
+import de.caritas.cob.userservice.api.tenant.TenantContext;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.LocalDateTime;
@@ -40,6 +41,9 @@ import org.springframework.transaction.support.TransactionTemplate;
  * the due marks commit first, without any Matrix call under the row lock; the removals run after
  * the commit, each in a transaction of its own. A removal Matrix did not confirm stays due and the
  * sweep retries it after {@link #RETRY_DELAY}, also after the link itself was deleted.
+ *
+ * <p>The conversation and the person are read across all Träger: a caller without a tenant, or with
+ * another one, must not read a hidden row as a deleted one.
  */
 @Service
 @RequiredArgsConstructor
@@ -102,7 +106,9 @@ public class DirectInvitationExpiryService {
     // Only the conversation: a move locks and changes the appointment after this in the same
     // transaction (CounsellorDirectLinkService.update), and a copy loaded here would hand it a
     // statistics flag the recorder may have changed meanwhile (CodeRabbit on #1884).
-    var session = appointments.findSessionOf(link.getAppointmentId()).orElse(null);
+    var session =
+        TenantContext.supplyAcrossTenants(() -> appointments.findSessionOf(link.getAppointmentId()))
+            .orElse(null);
     if (session == null) {
       return;
     }
@@ -208,7 +214,9 @@ public class DirectInvitationExpiryService {
       // Not in the room yet reads as "out": wait until the attempt confirmed, failed or is stale.
       return false;
     }
-    var session = sessions.findById(member.getSessionId()).orElse(null);
+    var session =
+        TenantContext.supplyAcrossTenants(() -> sessions.findById(member.getSessionId()))
+            .orElse(null);
     if (session == null) {
       // The conversation is gone, and its room membership with it.
       member.setRemovedAt(now());
@@ -236,7 +244,10 @@ public class DirectInvitationExpiryService {
   }
 
   private boolean tryRemove(Session session, DirectInvitationMember member) {
-    var matrixId = users.findById(member.getUserId()).map(User::getMatrixUserId).orElse(null);
+    var matrixId =
+        TenantContext.supplyAcrossTenants(() -> users.findById(member.getUserId()))
+            .map(User::getMatrixUserId)
+            .orElse(null);
     // A person without a Matrix account (deleted meanwhile) is in no room any more.
     var removed = matrixId == null || rooms.remove(session, matrixId);
     if (removed) {

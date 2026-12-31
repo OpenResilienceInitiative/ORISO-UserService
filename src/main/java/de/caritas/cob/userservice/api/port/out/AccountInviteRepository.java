@@ -229,8 +229,9 @@ public interface AccountInviteRepository
 
   /**
    * Revokes every open invite of a deleted Träger ({@code tenantId}) or Beratungsstelle ({@code
-   * agencyId}); the other argument is null (ORISO-Admin#1522). Frees each address like a manual
-   * revoke. A setup link through which an account is being set up right now is left alone.
+   * agencyId}); the other argument is null, or with {@code agencyId} limits it to that Träger's
+   * rows (ORISO-Admin#1522). Frees each address like a manual revoke. A setup link through which an
+   * account is being set up right now is left alone.
    */
   @Transactional
   @Modifying(clearAutomatically = true, flushAutomatically = true)

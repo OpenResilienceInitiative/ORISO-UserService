@@ -20,6 +20,10 @@ public interface AgencyInviteLinkRepository
   /** Links of a Beratungsstelle in one status; for its deletion (ORISO-Admin#1522). */
   List<AgencyInviteLink> findByAgencyIdAndStatus(Long agencyId, String status);
 
+  /** As {@link #findByAgencyIdAndStatus}, only those of one Träger. */
+  List<AgencyInviteLink> findByAgencyIdAndTenantIdAndStatus(
+      Long agencyId, Long tenantId, String status);
+
   /** Links of a Träger in one status; for its deletion (ORISO-Admin#1522). */
   List<AgencyInviteLink> findByTenantIdAndStatus(Long tenantId, String status);
 

@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+  xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.3.xsd">
+  <!--
+    ORISO-UserService#2070: removals of a deleted unit's invitations are confirmed with Matrix once
+    more. Stored rows do not say whether Matrix confirmed them, so all of them are made due. For a
+    person who is out already the sweep just confirms again. Conversations that are gone are left.
+  -->
+  <changeSet id="20261231-requeue-invitation-removals-2070" author="oriso" dbms="mariadb,mysql">
+    <sql>
+      UPDATE direct_invitation_member m
+      JOIN agency_invite_link k ON k.id = m.invite_link_id
+      JOIN session s ON s.id = m.session_id
+      SET m.removed_at = NULL,
+          m.revoke_due_at = UTC_TIMESTAMP(),
+          m.join_attempt = NULL,
+          m.version = m.version + 1
+      WHERE m.removed_at IS NOT NULL
+        AND k.status = 'DISABLED'
+        AND (k.joins_existing_session = 1 OR m.guest = 1)
+        AND EXISTS (
+          SELECT 1 FROM deletion_audit_log l
+          WHERE l.outcome IN ('SCHEDULED', 'EXECUTED')
+            AND ((l.target_type = 'AGENCY'
+                  AND CAST(l.target_id AS CHAR) = CAST(k.agency_id AS CHAR))
+              OR (l.target_type = 'TENANT'
+                  AND CAST(l.target_id AS CHAR) = CAST(k.tenant_id AS CHAR))))
+    </sql>
+    <rollback/>
+  </changeSet>
+</databaseChangeLog>

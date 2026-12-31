@@ -339,7 +339,8 @@ class AgencyInviteLinkServiceTest {
             agencyService,
             Mockito.mock(de.caritas.cob.userservice.api.port.out.UserRepository.class),
             Mockito.mock(de.caritas.cob.userservice.api.port.out.SessionRepository.class),
-            Mockito.mock(de.caritas.cob.userservice.api.port.out.UserAgencyRepository.class));
+            Mockito.mock(de.caritas.cob.userservice.api.port.out.UserAgencyRepository.class),
+            Mockito.mock(de.caritas.cob.userservice.api.port.out.DeletionAuditLogRepository.class));
     org.springframework.test.util.ReflectionTestUtils.setField(
         realScope, "multitenancyEnabled", true);
     org.springframework.test.util.ReflectionTestUtils.setField(service, "adminScope", realScope);
@@ -371,7 +372,8 @@ class AgencyInviteLinkServiceTest {
             agencyService,
             Mockito.mock(de.caritas.cob.userservice.api.port.out.UserRepository.class),
             Mockito.mock(de.caritas.cob.userservice.api.port.out.SessionRepository.class),
-            Mockito.mock(de.caritas.cob.userservice.api.port.out.UserAgencyRepository.class));
+            Mockito.mock(de.caritas.cob.userservice.api.port.out.UserAgencyRepository.class),
+            Mockito.mock(de.caritas.cob.userservice.api.port.out.DeletionAuditLogRepository.class));
     org.springframework.test.util.ReflectionTestUtils.setField(
         realScope, "multitenancyEnabled", true);
     org.springframework.test.util.ReflectionTestUtils.setField(service, "adminScope", realScope);

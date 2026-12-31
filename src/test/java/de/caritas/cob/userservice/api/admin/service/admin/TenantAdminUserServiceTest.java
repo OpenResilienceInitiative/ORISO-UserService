@@ -105,7 +105,9 @@ class TenantAdminUserServiceTest {
             agencyService,
             userRepository,
             sessionRepository,
-            userAgencyRepository);
+            userAgencyRepository,
+            org.mockito.Mockito.mock(
+                de.caritas.cob.userservice.api.port.out.DeletionAuditLogRepository.class));
     ReflectionTestUtils.setField(realScope, "multitenancyEnabled", true);
     ReflectionTestUtils.setField(tenantAdminUserService, "adminScope", realScope);
     when(adminRepository.findById(Mockito.anyString()))

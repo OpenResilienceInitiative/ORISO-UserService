@@ -8,9 +8,8 @@ import java.util.function.Supplier;
  *
  * <p>An advice seeker of the Beratungsstelle may be registered with another Träger
  * (ORISO-Frontend#3066), so a deletion looks across all of them. That is safe only while
- * AgencyService confirms the owner: {@code AdminScope} also admits a Beratungsstelle AgencyService
- * does not return, and that one may be another Träger's. The deletion then stays in the caller's
- * Träger.
+ * AgencyService confirms the owner: {@code AdminScope} also admits a purged Beratungsstelle the
+ * deletion log records for the caller's Träger. The deletion then stays in that Träger.
  *
  * @param tenantId the Träger of the Beratungsstelle, or the caller's while it is not confirmed;
  *     null without several Träger

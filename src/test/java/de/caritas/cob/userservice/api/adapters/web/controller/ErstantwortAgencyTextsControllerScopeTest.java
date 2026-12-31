@@ -76,7 +76,8 @@ class ErstantwortAgencyTextsControllerScopeTest {
             mock(AgencyService.class),
             mock(UserRepository.class),
             mock(SessionRepository.class),
-            mock(UserAgencyRepository.class));
+            mock(UserAgencyRepository.class),
+            mock(de.caritas.cob.userservice.api.port.out.DeletionAuditLogRepository.class));
     texts = mock(ErstantwortPlatformTextService.class);
     when(texts.readAgencyTexts(5L)).thenReturn(Map.of());
     var agencies = mock(AgencyService.class);
