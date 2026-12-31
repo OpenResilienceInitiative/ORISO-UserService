@@ -37,4 +37,27 @@ public class SenderOrganisationResolver {
     }
     return traeger.fetch(tenantId).map(platform::overriddenBy).orElse(platform);
   }
+
+  /**
+   * The organisation an invitation's privacy notice names as controller (ORISO-UserService#1029).
+   *
+   * <ul>
+   *   <li>No Träger yet ({@code null}) — a platform invitation, or the first admin of a Träger
+   *       whose tenant is only reserved: the platform owner, who entered the invitee.
+   *   <li>An existing Träger: its own legal entity only. Unlike {@link #forTenant}, nothing is
+   *       filled in from the platform owner — the operator processes a Träger's data on its behalf
+   *       and must never be named as that Träger's controller — so a Träger without a legal name is
+   *       named by its own display name (open for the legal review of US#1029).
+   * </ul>
+   *
+   * <p>The platform owner is read strictly as well, by its legal name only.
+   *
+   * @param tenantId the Träger, or {@code null} when there is no Träger yet
+   * @param mayBeReserved the id may belong to a Träger that is only reserved, so a missing tenant
+   *     means "no Träger yet" rather than a stale id
+   * @throws IllegalStateException when the Träger or the platform owner cannot be read
+   */
+  public SenderOrganisation controllerFor(Long tenantId, boolean mayBeReserved) {
+    return traeger.legalEntity(tenantId, mayBeReserved).orElseGet(platformOperator::legalEntity);
+  }
 }
