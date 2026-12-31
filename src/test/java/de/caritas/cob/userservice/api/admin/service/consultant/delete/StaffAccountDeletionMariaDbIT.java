@@ -94,6 +94,7 @@ import de.caritas.cob.userservice.api.service.notification.CircleTakeoverNotific
 import de.caritas.cob.userservice.api.service.session.AgencySilentMembershipService;
 import de.caritas.cob.userservice.api.service.session.SessionOwnershipService;
 import de.caritas.cob.userservice.api.service.teamdiscussion.TeamDiscussionRoomCleanupService;
+import de.caritas.cob.userservice.api.service.tenant.TenantDeletionFinishClient;
 import de.caritas.cob.userservice.api.tenant.TenantContext;
 import de.caritas.cob.userservice.api.workflow.delete.action.asker.DeleteMatrixAskerAction;
 import de.caritas.cob.userservice.api.workflow.delete.action.asker.DeleteSingleRoomAndSessionAction;
@@ -131,6 +132,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.springframework.aop.framework.ProxyFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
@@ -398,8 +401,14 @@ class StaffAccountDeletionMariaDbIT {
    * ORISO-Frontend#3066: a circle at a centre of another Träger goes to a counsellor there, its
    * technical session moves along, and the leaving counsellor's row can then be deleted.
    */
-  @Test
-  void aCircleAtAnotherTraegersCentreIsHandedOver_andTheAccountCanGo() {
+  @ParameterizedTest
+  @EnumSource(
+      value = StaffCircleRule.class,
+      names = {"TAKEOVER_PROPOSED", "ALWAYS_DELETE"})
+  void aCircleAtAnotherTraegersCentreIsHandedOver_andTheAccountCanGo(StaffCircleRule rule) {
+    when(deletionSettings.circleRuleForStaffDeletion()).thenReturn(rule);
+    var tenantDeletions = mock(TenantDeletionFinishClient.class);
+    when(tenantDeletions.findTenantsMarkedForDeletion()).thenReturn(List.of(TENANT));
     long otherCentre = 2975L;
     long otherTenant = 8L;
     String room = "!group-2974:test";
@@ -474,7 +483,8 @@ class StaffAccountDeletionMariaDbIT {
                 participants,
                 mock(InternalGroupChatRecipientScopeResolver.class),
                 new MembersOnlyChatAccess(chats, participants)),
-            consultants);
+            consultants,
+            tenantDeletions);
     var errors = new ArrayList<DeletionWorkflowError>();
     // As in the nightly run: the account is marked already.
     transactions.executeWithoutResult(ignored -> due(A, NOW.minusMinutes(1), null));

@@ -26,6 +26,7 @@ import de.caritas.cob.userservice.api.service.chat.GroupChatMatrixCleanupService
 import de.caritas.cob.userservice.api.service.deletionsettings.DeletionSettingsService;
 import de.caritas.cob.userservice.api.service.deletionsettings.StaffCircleRule;
 import de.caritas.cob.userservice.api.service.notification.CircleTakeoverNotificationService;
+import de.caritas.cob.userservice.api.service.tenant.TenantDeletionFinishClient;
 import de.caritas.cob.userservice.api.tenant.TenantContext;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionTargetType;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionWorkflowError;
@@ -57,7 +58,12 @@ import org.springframework.web.client.ResourceAccessException;
  * not take them from that centre. Where the platform setting asks for a takeover they go to a
  * counsellor of the centre; where nobody can take one over, it is kept and reported, and the
  * account row stays with it until somebody can. A centre AgencyService does not return counts as
- * possibly another Träger's. With "always delete", or with one Träger only, nothing changes.
+ * possibly another Träger's. With one Träger only, nothing changes.
+ *
+ * <p>"Always delete" is about deleting an account: it still applies to one counsellor's deletion,
+ * not to the deletion of the owner's whole Träger. That one is handled as above, and while
+ * TenantService cannot say whether the Träger is going, the group is kept. A decision taken in the
+ * delete dialog stands.
  */
 @Slf4j
 @Component
@@ -79,15 +85,21 @@ public class GroupsAtOtherCentres {
   private final PlatformTransactionManager transactionManager;
   private final GroupChatConsultantAccess consultantAccess;
   private final ConsultantRepository consultantRepository;
+  private final TenantDeletionFinishClient tenantDeletions;
+
+  /** What becomes of the leaving counsellor's groups at another Träger's centre. */
+  private enum Elsewhere {
+    HAND_OVER,
+    KEEP,
+    DELETE
+  }
 
   /**
    * Whether the technical session next to a group chat stays when its owner is marked for deletion,
    * because the chat is to be handed over later. In doubt it stays.
    */
   public boolean keepsTechnicalSession(Session session, Consultant leaving) {
-    if (!GroupChatSystemAccounts.isTechnicalSession(session)
-        || session.getMatrixRoomId() == null
-        || !takeoverApplies(leaving)) {
+    if (!GroupChatSystemAccounts.isTechnicalSession(session) || session.getMatrixRoomId() == null) {
       return false;
     }
     var chat =
@@ -95,7 +107,7 @@ public class GroupsAtOtherCentres {
             .findByMatrixRoomId(session.getMatrixRoomId())
             .filter(found -> isOwnedBy(found, leaving))
             .filter(GroupsAtOtherCentres::isHandedOverKind);
-    if (chat.isEmpty()) {
+    if (chat.isEmpty() || elsewhereFor(leaving) == Elsewhere.DELETE) {
       return false;
     }
     try {
@@ -124,8 +136,11 @@ public class GroupsAtOtherCentres {
       Consultant leaving,
       BooleanSupplier runStillOwned,
       List<DeletionWorkflowError> errors) {
-    if (owned.stream().noneMatch(GroupsAtOtherCentres::isHandedOverKind)
-        || !takeoverApplies(leaving)) {
+    if (owned.stream().noneMatch(GroupsAtOtherCentres::isHandedOverKind)) {
+      return List.of();
+    }
+    var fate = elsewhereFor(leaving);
+    if (fate == Elsewhere.DELETE) {
       return List.of();
     }
     var candidates = owned.stream().filter(GroupsAtOtherCentres::isHandedOverKind).toList();
@@ -158,7 +173,9 @@ public class GroupsAtOtherCentres {
           stays.add(chat);
           continue;
         }
-        handedOver = handOver(chat, leaving, eligible(chat, leaving, at, tenantByCentre, roster));
+        handedOver =
+            fate == Elsewhere.HAND_OVER
+                && handOver(chat, leaving, eligible(chat, leaving, at, tenantByCentre, roster));
       } catch (RuntimeException failure) {
         log.warn(
             "Could not tell who may take group chat {} over ({})",
@@ -173,11 +190,31 @@ public class GroupsAtOtherCentres {
     return stays;
   }
 
-  private boolean takeoverApplies(Consultant leaving) {
+  private Elsewhere elsewhereFor(Consultant leaving) {
     // No tenant context means there is one Träger only.
-    return TenantContext.getCurrentTenant() != null
-        && leaving.getTenantId() != null
-        && deletionSettingsService.circleRuleForStaffDeletion() != StaffCircleRule.ALWAYS_DELETE;
+    if (TenantContext.getCurrentTenant() == null || leaving.getTenantId() == null) {
+      return Elsewhere.DELETE;
+    }
+    if (deletionSettingsService.circleRuleForStaffDeletion() != StaffCircleRule.ALWAYS_DELETE) {
+      return Elsewhere.HAND_OVER;
+    }
+    // Deleted in the dialog: the admin decided about this account and its groups.
+    if (leaving.isDeletionImmediate()) {
+      return Elsewhere.DELETE;
+    }
+    try {
+      // TenantService marks a Träger before anything in it is marked, and keeps it until the last
+      // account is gone.
+      return tenantDeletions.findTenantsMarkedForDeletion().contains(leaving.getTenantId())
+          ? Elsewhere.HAND_OVER
+          : Elsewhere.DELETE;
+    } catch (RuntimeException failure) {
+      log.warn(
+          "Could not tell whether Träger {} is being deleted ({})",
+          leaving.getTenantId(),
+          failure.getClass().getSimpleName());
+      return Elsewhere.KEEP;
+    }
   }
 
   private static boolean isHandedOverKind(Chat chat) {
