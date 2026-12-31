@@ -106,6 +106,9 @@ public class CreateNewSessionFacade {
       ExtendedConsultingTypeResponseDTO extendedConsultingTypeResponseDTO,
       List<NewSessionValidationConstraint> validationConstraints) {
 
+    createSessionFacade.refuseStaffAtAnotherTenant(
+        convertToUserDTO(userRegistrationDTO), user, extendedConsultingTypeResponseDTO);
+
     if (isNotBlank(userRegistrationDTO.getConsultantId())) {
       return createSessionFacade.createDirectUserSession(
           userRegistrationDTO.getConsultantId(),

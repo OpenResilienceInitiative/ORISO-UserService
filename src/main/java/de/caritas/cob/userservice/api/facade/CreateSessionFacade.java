@@ -11,6 +11,7 @@ import de.caritas.cob.userservice.api.adapters.web.dto.NewRegistrationResponseDt
 import de.caritas.cob.userservice.api.adapters.web.dto.UserDTO;
 import de.caritas.cob.userservice.api.exception.httpresponses.BadRequestException;
 import de.caritas.cob.userservice.api.exception.httpresponses.CustomValidationHttpStatusException;
+import de.caritas.cob.userservice.api.exception.httpresponses.ForbiddenException;
 import de.caritas.cob.userservice.api.exception.httpresponses.InternalServerErrorException;
 import de.caritas.cob.userservice.api.exception.httpresponses.customheader.HttpStatusExceptionReason;
 import de.caritas.cob.userservice.api.facade.rollback.RollbackFacade;
@@ -30,6 +31,7 @@ import de.caritas.cob.userservice.api.service.session.AgencyPreAssignmentRoomSer
 import de.caritas.cob.userservice.api.service.session.DirectSessionMatrixRoomService;
 import de.caritas.cob.userservice.api.service.session.SessionService;
 import de.caritas.cob.userservice.api.service.user.UserAccountService;
+import de.caritas.cob.userservice.api.tenant.OwnAskerFilterParameterResolver;
 import de.caritas.cob.userservice.api.tenant.ServingTenant;
 import de.caritas.cob.userservice.api.tenant.TenantContext;
 import de.caritas.cob.userservice.consultingtypeservice.generated.web.model.ExtendedConsultingTypeResponseDTO;
@@ -67,6 +69,30 @@ public class CreateSessionFacade {
           .ConsultantAgencyAdminService
       consultantAgencyAdminService;
   private final @NonNull ServingTenant servingTenant;
+
+  /**
+   * ORISO-Frontend#3066: an account that is both advice seeker and staff keeps the strict tenant
+   * boundary, so it could neither find nor write in a conversation of another Träger. Its request
+   * there is refused. To be called before anything of the request is stored.
+   */
+  public void refuseStaffAtAnotherTenant(
+      UserDTO userDTO,
+      User user,
+      ExtendedConsultingTypeResponseDTO extendedConsultingTypeResponseDTO) {
+    if (!OwnAskerFilterParameterResolver.isActingWithFurtherRole(user.getUserId())) {
+      return;
+    }
+    // A platform admin acts in the technical tenant; their account tells where they registered.
+    var home =
+        TenantContext.isTechnicalOrSuperAdminContext()
+            ? user.getTenantId()
+            : TenantContext.getCurrentTenant();
+    var centre = obtainVerifiedAgency(userDTO, extendedConsultingTypeResponseDTO).getTenantId();
+    if (nonNull(home) && nonNull(centre) && !home.equals(centre)) {
+      throw new ForbiddenException(
+          "An account with a further role sends no request to a centre of another tenant");
+    }
+  }
 
   /**
    * Creates a new session for the provided user.

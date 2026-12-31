@@ -1,5 +1,6 @@
 package de.caritas.cob.userservice.api.tenant;
 
+import static de.caritas.cob.userservice.api.tenant.OwnAskerFilterParameterResolver.isActingWithFurtherRole;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import java.util.List;
@@ -28,6 +29,7 @@ class OwnAskerFilterParameterResolverTest {
   void anAdviceSeekerIsTheOwnerOfTheirRows() {
     signInWith(List.of("user", "offline_access"));
     assertThat(resolver.get()).isEqualTo("caller");
+    assertThat(isActingWithFurtherRole("caller")).isFalse();
   }
 
   @ParameterizedTest
@@ -46,9 +48,12 @@ class OwnAskerFilterParameterResolverTest {
   void anyOtherPlatformRoleGetsNoWiderView(String role) {
     signInWith(List.of(role));
     assertThat(resolver.get()).isEmpty();
+    assertThat(isActingWithFurtherRole("caller")).isFalse();
 
     signInWith(List.of("user", role));
     assertThat(resolver.get()).isEmpty();
+    assertThat(isActingWithFurtherRole("caller")).isTrue();
+    assertThat(isActingWithFurtherRole("somebody-else")).isFalse();
   }
 
   @Test
