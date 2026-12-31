@@ -92,8 +92,9 @@ class UnreadableRequestBodyLoggingTest {
 
   record Texts(Map<String, String> texts, Integer count) {}
 
+  // Not static, so the component scan of the integration tests skips it.
   @RestController
-  static class RegistrationController {
+  class RegistrationController {
 
     @PostMapping("/registration")
     void register(@RequestBody UserDTO user) {}
