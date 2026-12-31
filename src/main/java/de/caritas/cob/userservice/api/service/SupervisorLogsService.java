@@ -1,11 +1,13 @@
 package de.caritas.cob.userservice.api.service;
 
+import de.caritas.cob.userservice.api.helper.UsernameTranscoder;
 import de.caritas.cob.userservice.api.service.adminlogs.AdminLogFilter;
 import de.caritas.cob.userservice.api.service.adminlogs.AdminLogPaging;
 import de.caritas.cob.userservice.api.service.adminlogs.AdminLogPlaceNames;
 import de.caritas.cob.userservice.api.service.adminlogs.AdminLogReach;
 import de.caritas.cob.userservice.api.service.adminlogs.AdminLogScope;
 import de.caritas.cob.userservice.api.service.adminlogs.AdminLogSql;
+import de.caritas.cob.userservice.api.service.adminlogs.LogPersonNames;
 import de.caritas.cob.userservice.api.supervision.SupervisionNotes;
 import io.swagger.v3.oas.annotations.media.Schema;
 import java.sql.ResultSet;
@@ -33,6 +35,8 @@ public class SupervisorLogsService {
 
   /** The supervision event types a log may be filtered by (#2494 *6). */
   public static final Set<String> TYPES = Set.of("ADDED", "REMOVED", "REPLACED");
+
+  private final LogPersonNames personNames = new LogPersonNames(new UsernameTranscoder());
 
   public SupervisorLogsResult listSupervisorLogs(int page, int perPage) {
     return listSupervisorLogs(page, perPage, AdminLogFilter.none());
@@ -86,19 +90,13 @@ public class SupervisorLogsService {
             + "    ss.added_date AS eventDate,\n"
             + "    ss.supervisor_consultant_id AS supervisorConsultantId,\n"
             + "    sup.username AS supervisorUsername,\n"
-            + "    "
-            + nameOf("sup")
-            + " AS supervisorName,\n"
+            + nameParts("sup", "supervisor")
             + "    prev.consultant_id AS previousSupervisorConsultantId,\n"
             + "    prev.username AS previousSupervisorUsername,\n"
-            + "    "
-            + nameOf("prev")
-            + " AS previousSupervisorName,\n"
+            + nameParts("prev", "previousSupervisor")
             + "    act.consultant_id AS actorConsultantId,\n"
             + "    act.username AS actorUsername,\n"
-            + "    "
-            + nameOf("act")
-            + " AS actorName,\n"
+            + nameParts("act", "actor")
             + "    ss.notes AS notes\n"
             + "  FROM session_supervisor ss\n"
             + "  JOIN session s ON s.id = ss.session_id\n"
@@ -122,17 +120,15 @@ public class SupervisorLogsService {
             + "    ss.removed_date AS eventDate,\n"
             + "    ss.supervisor_consultant_id AS supervisorConsultantId,\n"
             + "    sup.username AS supervisorUsername,\n"
-            + "    "
-            + nameOf("sup")
-            + " AS supervisorName,\n"
+            + nameParts("sup", "supervisor")
             + "    NULL AS previousSupervisorConsultantId,\n"
             + "    NULL AS previousSupervisorUsername,\n"
-            + "    NULL AS previousSupervisorName,\n"
+            + "    NULL AS previousSupervisorDisplayName,\n"
+            + "    NULL AS previousSupervisorFirstName,\n"
+            + "    NULL AS previousSupervisorLastName,\n"
             + "    ss.removed_by_consultant_id AS actorConsultantId,\n"
             + "    rem.username AS actorUsername,\n"
-            + "    "
-            + nameOf("rem")
-            + " AS actorName,\n"
+            + nameParts("rem", "actor")
             + "    ss.notes AS notes\n"
             + "  FROM session_supervisor ss\n"
             + "  JOIN session s ON s.id = ss.session_id\n"
@@ -159,7 +155,7 @@ public class SupervisorLogsService {
                 + " CASE e.action WHEN 'REMOVED' THEN 0 ELSE 1 END\n"
                 + "LIMIT :limit OFFSET :offset",
             params,
-            new SupervisorLogEntryRowMapper());
+            new SupervisorLogEntryRowMapper(personNames));
 
     if (!data.isEmpty()) {
       AdminLogPlaceNames.Names names =
@@ -183,20 +179,27 @@ public class SupervisorLogsService {
         .build();
   }
 
-  /** A person's shown name in the log: display name, else first and last name. */
-  private static String nameOf(String alias) {
-    return "CASE WHEN "
-        + alias
-        + ".consultant_id IS NULL THEN NULL ELSE COALESCE(NULLIF("
-        + alias
-        + ".display_name, ''), CONCAT("
-        + alias
-        + ".first_name, ' ', "
-        + alias
-        + ".last_name)) END";
+  /** The columns {@link LogPersonNames} needs to name a person. */
+  private static String nameParts(String alias, String person) {
+    return String.format(
+        "    %1$s.display_name AS %2$sDisplayName,\n"
+            + "    %1$s.first_name AS %2$sFirstName,\n"
+            + "    %1$s.last_name AS %2$sLastName,\n",
+        alias, person);
   }
 
+  @RequiredArgsConstructor
   private static class SupervisorLogEntryRowMapper implements RowMapper<SupervisorLogEntry> {
+    private final LogPersonNames names;
+
+    private String nameOf(ResultSet rs, String person) throws SQLException {
+      return names.counsellorName(
+          rs.getString(person + "DisplayName"),
+          rs.getString(person + "FirstName"),
+          rs.getString(person + "LastName"),
+          rs.getString(person + "Username"));
+    }
+
     @Override
     public SupervisorLogEntry mapRow(ResultSet rs, int rowNum) throws SQLException {
       // ADR-008 item 4 (DRAFT): the stored note may be structured JSON (reason + justification +
@@ -213,13 +216,13 @@ public class SupervisorLogsService {
           .eventDate(rs.getObject("eventDate", LocalDateTime.class))
           .supervisorConsultantId(rs.getString("supervisorConsultantId"))
           .supervisorUsername(rs.getString("supervisorUsername"))
-          .supervisorName(rs.getString("supervisorName"))
+          .supervisorName(nameOf(rs, "supervisor"))
           .previousSupervisorConsultantId(rs.getString("previousSupervisorConsultantId"))
           .previousSupervisorUsername(rs.getString("previousSupervisorUsername"))
-          .previousSupervisorName(rs.getString("previousSupervisorName"))
+          .previousSupervisorName(nameOf(rs, "previousSupervisor"))
           .actorConsultantId(rs.getString("actorConsultantId"))
           .actorUsername(rs.getString("actorUsername"))
-          .actorName(rs.getString("actorName"))
+          .actorName(nameOf(rs, "actor"))
           .notes(note.justification)
           .reasonCode(note.reasonCode)
           .consent(note.consent)

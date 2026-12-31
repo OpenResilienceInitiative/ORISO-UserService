@@ -232,10 +232,10 @@ class SupervisorLogsServiceTest {
 
     java.sql.ResultSet rs = org.mockito.Mockito.mock(java.sql.ResultSet.class);
     when(rs.getString("action")).thenReturn("REPLACED");
-    when(rs.getString("supervisorName")).thenReturn("Blinky Fish");
+    when(rs.getString("supervisorDisplayName")).thenReturn("Blinky Fish");
     when(rs.getString("previousSupervisorConsultantId")).thenReturn("c-mona");
-    when(rs.getString("previousSupervisorName")).thenReturn("Mona Simpson");
-    when(rs.getString("actorName")).thenReturn("Bart Simpson");
+    when(rs.getString("previousSupervisorDisplayName")).thenReturn("Mona Simpson");
+    when(rs.getString("actorDisplayName")).thenReturn("Bart Simpson");
 
     SupervisorLogEntry entry = mapper.getValue().mapRow(rs, 0);
 

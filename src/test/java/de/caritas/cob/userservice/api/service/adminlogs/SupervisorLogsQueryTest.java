@@ -294,6 +294,39 @@ class SupervisorLogsQueryTest {
         .containsExactly("107:ADDED", "106:REMOVED", "106:ADDED");
   }
 
+  /** ORISO-Admin#1786: a display name that is only the login is no name to show. */
+  @Test
+  void names_Should_BeTheRealName_When_TheDisplayNameIsTheLogin() {
+    db.consultant(
+        "ling", "ling.bouvier_at_oriso.org", "ling.bouvier_at_oriso.org", "Ling", "Bouvier");
+    db.session(90, 4L, 7L);
+    db.supervision(900, 90, "ling", "ling", LocalDateTime.of(2027, 1, 5, 9, 0), null, null, null);
+    db.supervision(
+        901,
+        90,
+        "ling",
+        "ling",
+        LocalDateTime.of(2027, 1, 6, 9, 0),
+        LocalDateTime.of(2027, 1, 7, 9, 0),
+        "ling",
+        900L);
+    tenantAdminOf(4L);
+
+    var data = service.listSupervisorLogs(1, 3, AdminLogFilter.none()).getData();
+
+    assertThat(data)
+        .allSatisfy(
+            entry -> {
+              assertThat(entry.getSupervisorName()).isEqualTo("Ling Bouvier");
+              assertThat(entry.getActorName()).isEqualTo("Ling Bouvier");
+            });
+    assertThat(data)
+        .filteredOn(entry -> "REPLACED".equals(entry.getAction()))
+        .singleElement()
+        .satisfies(
+            entry -> assertThat(entry.getPreviousSupervisorName()).isEqualTo("Ling Bouvier"));
+  }
+
   @Test
   void paging_Should_Refuse_When_TheOffsetWouldOverflow() {
     tenantAdminOf(4L);
