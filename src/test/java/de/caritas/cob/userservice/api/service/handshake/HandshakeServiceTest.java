@@ -378,6 +378,73 @@ class HandshakeServiceTest {
   }
 
   @Test
+  void confirm_Should_LetTheCentreAdminOfAnyTenantConfirm_When_PlatformSupportGrantsAnIdentity() {
+    // ORISO-UserService#499: the support admin works in the technical tenant 0, a centre admin
+    // never does. Tenant 0 is no tenant of its own that the confirming person could belong to.
+    var session = identityGrantFromTenant(0L);
+    when(keycloakAuthClient.verifyIgnoringOtp("centre.admin", "pw")).thenReturn(true);
+    when(handshakeSessionRepository.save(any(HandshakeSession.class)))
+        .thenAnswer(invocation -> invocation.getArgument(0));
+
+    var item = handshakeService.confirm(centreAdminOfTenantFive(), "hs-1", "pw");
+
+    assertThat(item.getStatus()).isEqualTo("CONFIRMED");
+    assertThat(session.getStatus()).isEqualTo(HandshakeSession.HandshakeStatus.CONFIRMED);
+  }
+
+  @Test
+  void confirm_Should_Forbid_When_TheIdentityGrantWasStartedInAnotherOrdinaryTenant() {
+    identityGrantFromTenant(1L);
+
+    assertThatThrownBy(() -> handshakeService.confirm(centreAdminOfTenantFive(), "hs-1", "pw"))
+        .isInstanceOf(ForbiddenException.class);
+
+    verify(handshakeAuditEventRepository).save(any());
+  }
+
+  @Test
+  void confirm_Should_Forbid_When_TheTenantOfTheConfirmingCentreAdminIsUnknown() {
+    identityGrantFromTenant(0L);
+    var centreAdmin = centreAdminOfTenantFive();
+    centreAdmin.setTenantId(null);
+
+    assertThatThrownBy(() -> handshakeService.confirm(centreAdmin, "hs-1", "pw"))
+        .isInstanceOf(ForbiddenException.class);
+  }
+
+  @Test
+  void confirm_Should_ForbidPlatformAdmin_When_AnIdentityIsGranted() {
+    identityGrantFromTenant(0L);
+    var platformAdmin = centreAdminOfTenantFive();
+    platformAdmin.setTenantId(0L);
+    platformAdmin.setRoles(Set.of("agency-admin", "tenant-admin"));
+    // The right password must not help: it is the role that is missing.
+    org.mockito.Mockito.lenient()
+        .when(keycloakAuthClient.verifyIgnoringOtp("centre.admin", "pw"))
+        .thenReturn(true);
+
+    assertThatThrownBy(() -> handshakeService.confirm(platformAdmin, "hs-1", "pw"))
+        .isInstanceOf(ForbiddenException.class);
+  }
+
+  private HandshakeSession identityGrantFromTenant(Long tenantId) {
+    var session = pendingSession();
+    session.setPurpose(HandshakePurpose.IDENTITY_GRANT);
+    session.setTenantId(tenantId);
+    when(handshakeSessionRepository.findByIdForUpdate("hs-1")).thenReturn(Optional.of(session));
+    return session;
+  }
+
+  private static AuthenticatedUser centreAdminOfTenantFive() {
+    var user = new AuthenticatedUser();
+    user.setUserId(CONSULTANT_ID);
+    user.setUsername("centre.admin");
+    user.setRoles(Set.of("restricted-agency-admin"));
+    user.setTenantId(5L);
+    return user;
+  }
+
+  @Test
   void confirm_Should_AllowCrossTenant_When_PurposeIsSupportAccess() {
     var session = pendingSession();
     session.setTenantId(0L); // platform-side support admin
