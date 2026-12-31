@@ -2,9 +2,10 @@ package de.caritas.cob.userservice.api.adapters.web.dto;
 
 import jakarta.validation.constraints.NotBlank;
 import lombok.Data;
+import lombok.ToString;
 
 @Data
 public class MagicLinkConsumeDTO {
 
-  @NotBlank private String token;
+  @ToString.Exclude @NotBlank private String token;
 }

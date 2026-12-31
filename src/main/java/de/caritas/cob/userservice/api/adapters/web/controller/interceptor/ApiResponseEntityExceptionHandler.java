@@ -31,6 +31,7 @@ import de.caritas.cob.userservice.api.service.agencyinvitelink.InviteLinkPausedE
 import jakarta.persistence.OptimisticLockException;
 import jakarta.validation.ConstraintViolationException;
 import java.net.UnknownHostException;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import lombok.NoArgsConstructor;
@@ -54,6 +55,7 @@ import org.springframework.web.bind.annotation.ControllerAdvice;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.context.request.WebRequest;
 import org.springframework.web.servlet.mvc.method.annotation.ResponseEntityExceptionHandler;
+import tools.jackson.core.JacksonException;
 
 /**
  * Customizes API error/exception handling to hide information and/or possible security
@@ -214,9 +216,29 @@ public class ApiResponseEntityExceptionHandler extends ResponseEntityExceptionHa
       final HttpHeaders headers,
       final HttpStatusCode status,
       final WebRequest request) {
-    log.warn(USER_SERVICE_API_LOG_PLACEHOLDER, status, ex.getMessage(), ex);
+    // Parser messages quote the request body, which can hold a password.
+    log.warn(
+        "Request body not readable ({}): {}, field: {}",
+        status,
+        ex.getMostSpecificCause().getClass().getSimpleName(),
+        fieldPath(ex.getCause()));
 
     return handleExceptionInternal(null, null, headers, status, request);
+  }
+
+  /** Only names our own classes declare; the client chooses the keys of a map. */
+  private static List<String> fieldPath(Throwable cause) {
+    if (!(cause instanceof JacksonException unreadable)) {
+      return List.of();
+    }
+    return unreadable.getPath().stream()
+        .map(step -> isOwnType(step.from()) ? step.getPropertyName() : "*")
+        .toList();
+  }
+
+  private static boolean isOwnType(Object from) {
+    var type = from instanceof Class<?> declared ? declared : from == null ? null : from.getClass();
+    return type != null && type.getName().startsWith("de.caritas.");
   }
 
   /**
