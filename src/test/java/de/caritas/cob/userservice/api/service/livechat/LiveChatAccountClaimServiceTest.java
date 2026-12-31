@@ -22,7 +22,12 @@ class LiveChatAccountClaimServiceTest {
       mock(ArchivedBeforeCleanupStart.class);
   private final LiveChatAccountClaimService claims =
       new LiveChatAccountClaimService(
-          mock(LiveChatInactivityFence.class), users, sessions, records, archivedBeforeStart);
+          mock(LiveChatInactivityFence.class),
+          users,
+          sessions,
+          records,
+          archivedBeforeStart,
+          new GuestAccountRetention(users));
   private static final String INTENT = "123e4567-e89b-12d3-a456-426614174000";
 
   @Test
@@ -155,9 +160,37 @@ class LiveChatAccountClaimServiceTest {
     var guestChat = new Session();
     guestChat.setRegistrationType(Session.RegistrationType.ANONYMOUS);
     when(records.findForUpdate("guest")).thenReturn(Optional.empty());
-    when(sessions.findByUserForUpdate(user)).thenReturn(List.of(registeredLiveChat(), guestChat));
+    when(sessions.findByUserForUpdate(user)).thenReturn(List.of(guestChat));
 
     assertThat(claims.claimCleanup("guest", dueUntil(CUTOFF))).isTrue();
+  }
+
+  /** The same rule as for deleting the account: a registration is counselling. */
+  @Test
+  void anOldRegistrationWithTheLiveChatMarkDoesNotLockTheLogin() {
+    var user = guest();
+    when(records.findForUpdate("guest")).thenReturn(Optional.empty());
+    when(sessions.findByUserForUpdate(user)).thenReturn(List.of(registeredLiveChat()));
+    when(sessions.findByUser(user)).thenReturn(List.of(registeredLiveChat()));
+    when(users.findById("guest")).thenReturn(Optional.of(user));
+
+    assertThat(claims.claimCleanup("guest", dueUntil(CUTOFF))).isFalse();
+    assertThat(claims.keepsLoginForOtherCounselling("guest", dueUntil(CUTOFF))).isTrue();
+    verify(records, never()).save(any());
+  }
+
+  /** Only a conversion in progress goes first; any other claim left the chat running forever. */
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.EnumSource(LiveChatAccountLifecycle.class)
+  void aClaimDoesNotKeepAForgottenChatRunning(LiveChatAccountLifecycle lifecycle) {
+    var user = guest();
+    when(users.findById("guest")).thenReturn(Optional.of(user));
+    when(sessions.findByUser(user)).thenReturn(List.of(registeredLiveChat()));
+    when(records.existsById("guest")).thenReturn(true);
+    when(records.existsByUserIdAndLifecycle("guest", lifecycle)).thenReturn(true);
+
+    assertThat(claims.keepsLoginForOtherCounselling("guest", dueUntil(CUTOFF)))
+        .isEqualTo(lifecycle != LiveChatAccountLifecycle.PROMOTION_PENDING);
   }
 
   @Test

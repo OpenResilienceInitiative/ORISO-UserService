@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -75,6 +76,7 @@ import org.springframework.transaction.annotation.Transactional;
   FinishAnonymousConversationFacade.class,
   LiveChatFinishExecutor.class,
   LiveChatAccountClaimService.class,
+  GuestAccountRetention.class,
   LiveChatInactivityFence.class,
   ArchivedBeforeCleanupStart.class,
   AnonymousUserDeletionBatch.class,
@@ -160,11 +162,10 @@ class LiveChatWithOtherCounsellingIT {
     assertThat(claims.existsById(anna)).isFalse();
   }
 
-  @ParameterizedTest
-  @EnumSource(RegistrationType.class)
-  void finishingByHandLeavesTheLoginForAnotherRunningLiveChat(RegistrationType liveChat) {
+  @Test
+  void finishingByHandLeavesTheLoginForAnotherRunningLiveChat() {
     var anna = adviceSeeker(HERE);
-    var first = session(anna, HERE, liveChat, true);
+    var first = session(anna, HERE, RegistrationType.ANONYMOUS, true);
     var second = session(anna, OTHER, RegistrationType.ANONYMOUS, true);
 
     finish(first, HERE);
@@ -187,15 +188,16 @@ class LiveChatWithOtherCounsellingIT {
     assertThat(statusOf(chat)).isEqualTo(SessionStatus.DONE);
   }
 
+  /** An older registration that carries the live chat mark is counselling: its login stays. */
   @ParameterizedTest
   @EnumSource(RegistrationType.class)
-  void finishingTheOnlyLiveChatStillLocksTheLogin(RegistrationType liveChat) {
+  void finishingTheOnlyLiveChatLocksTheLoginOfAGuestOnly(RegistrationType liveChat) {
     var guest = adviceSeeker(HERE);
     var chat = session(guest, HERE, liveChat, true);
 
     finish(chat, HERE);
 
-    verify(identity).deactivateUser(guest);
+    verify(identity, times(liveChat == RegistrationType.ANONYMOUS ? 1 : 0)).deactivateUser(guest);
     assertThat(statusOf(chat)).isEqualTo(SessionStatus.DONE);
   }
 
@@ -219,6 +221,42 @@ class LiveChatWithOtherCounsellingIT {
     assertThat(isMarked(ended)).isTrue();
     assertThat(isMarked(other)).isFalse();
     assertThat(claims.existsById(anna)).isFalse();
+  }
+
+  /**
+   * Both end as they did before: the guest chat is deleted. The registration was never deleted by
+   * the clean-up on its own, and now keeps its account next to a guest chat as well.
+   */
+  @Test
+  void theOverdueGuestChatIsDeletedNextToARegistrationWithTheLiveChatMark() {
+    var anna = adviceSeeker(HERE);
+    var ended = session(anna, HERE, RegistrationType.ANONYMOUS, true);
+    change(ended, SessionStatus.DONE, LONG_AGO);
+    var marked = session(anna, OTHER, RegistrationType.REGISTERED, true);
+    change(marked, SessionStatus.DONE, LONG_AGO);
+
+    assertThat(deletion.deleteOverdueUsers()).isEmpty();
+
+    verify(accountDeletion, never()).deleteUser(any());
+    assertThat(isMarked(ended)).isTrue();
+    assertThat(isMarked(marked)).isFalse();
+  }
+
+  /** Product decision on ORISO-Frontend#3066: only the chat goes, account and group stay. */
+  @Test
+  void onlyTheOverdueLiveChatOfAGuestInAGroupChatIsDeleted() {
+    var guest = adviceSeeker(HERE);
+    var ended = session(guest, HERE, RegistrationType.ANONYMOUS, true);
+    change(ended, SessionStatus.DONE, LONG_AGO);
+    joinGroupChat(guest);
+
+    assertThat(deletion.deleteOverdueUsers()).isEmpty();
+
+    verify(accountDeletion, never()).deleteUser(any());
+    verify(chatDeletion).purgeMarkedSession(argThat(chat -> chat.getId().equals(ended)));
+    assertThat(isMarked(ended)).isTrue();
+    assertThat(claims.existsById(guest)).isFalse();
+    assertThat(users.takesPartInGroupChat(guest)).isTrue();
   }
 
   @Test

@@ -10,8 +10,10 @@ import de.caritas.cob.userservice.api.model.Session.RegistrationType;
 import de.caritas.cob.userservice.api.model.Session.SessionStatus;
 import de.caritas.cob.userservice.api.model.User;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
+import de.caritas.cob.userservice.api.port.out.UserRepository;
 import de.caritas.cob.userservice.api.service.deletionsettings.SettingTimeline;
 import de.caritas.cob.userservice.api.service.livechat.ArchivedBeforeCleanupStart;
+import de.caritas.cob.userservice.api.service.livechat.GuestAccountRetention;
 import de.caritas.cob.userservice.api.service.livechat.LiveChatSchedule;
 import de.caritas.cob.userservice.api.service.session.LiveChatRetention;
 import java.time.Duration;
@@ -28,7 +30,6 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.MethodSource;
-import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
@@ -38,13 +39,17 @@ class AnonymousUserDeletionCandidatesTest {
   private static final int DELETION_PERIOD_MINUTES = 1200;
   private static final String USER_ID = "user-id";
 
-  @InjectMocks private AnonymousUserDeletionCandidates deletionCandidates;
+  private AnonymousUserDeletionCandidates deletionCandidates;
 
   @Mock private SessionRepository sessionRepository;
   @Mock private ArchivedBeforeCleanupStart archivedBeforeCleanupStart;
+  @Mock private UserRepository users;
 
   @BeforeEach
   public void setUp() {
+    deletionCandidates =
+        new AnonymousUserDeletionCandidates(
+            sessionRepository, archivedBeforeCleanupStart, new GuestAccountRetention(users));
     org.mockito.Mockito.lenient()
         .when(archivedBeforeCleanupStart.snapshot())
         .thenReturn(session -> false);
@@ -148,6 +153,14 @@ class AnonymousUserDeletionCandidatesTest {
     user.setSessions(Set.of(chat, counselling));
     when(sessionRepository.findByStatusInAndRegistrationType(any(), any()))
         .thenReturn(List.of(chat));
+
+    assertThat(deletionCandidates.findOverdueAnonymousUserIds(schedule())).isEmpty();
+  }
+
+  @Test
+  void findOverdueAnonymousUserIds_Should_keepAGuest_When_theyTakePartInAGroupChat() {
+    whenRepositoryReturnsUserSessionsWithStatus(SessionStatus.DONE);
+    when(users.takesPartInGroupChat(USER_ID)).thenReturn(true);
 
     assertThat(deletionCandidates.findOverdueAnonymousUserIds(schedule())).isEmpty();
   }

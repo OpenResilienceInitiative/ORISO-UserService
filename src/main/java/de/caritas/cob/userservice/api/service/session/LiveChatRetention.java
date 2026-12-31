@@ -28,16 +28,22 @@ public final class LiveChatRetention {
   private LiveChatRetention() {}
 
   /**
-   * Whether an account with these conversations goes as a whole: guest chats only, every one over
-   * and due. Counselling of a registered advice seeker keeps the account, archived or not
-   * (ORISO-Frontend#3066); an overdue live chat next to it goes on its own.
+   * Whether a conversation is counselling of a registered advice seeker, which needs the account
+   * and its login, archived or not (ORISO-Frontend#3066). An older registration that carries the
+   * live chat mark is one too: the clean-up never deleted it. The mark only says that it ends when
+   * it is forgotten.
    */
-  public static boolean endsTheAccount(
+  public static boolean isRegisteredCounselling(Session session) {
+    return session.getRegistrationType() == RegistrationType.REGISTERED;
+  }
+
+  /** Whether these are guest chats only, every one over and due. */
+  public static boolean areAllOverdueGuestChats(
       Collection<Session> conversations, LiveChatSchedule schedule) {
     return conversations.stream()
         .allMatch(
             session ->
-                session.getRegistrationType() != RegistrationType.REGISTERED
+                !isRegisteredCounselling(session)
                     && RETAINED_STATES.contains(session.getStatus())
                     && schedule.isDue(session.getUpdateDate()));
   }

@@ -70,9 +70,11 @@ public class DeactivateAnonymousUserService {
 
   private boolean endsWithoutTheAccount(Session session, LiveChatSchedule schedule) {
     var userId = session.getUser().getUserId();
-    // A kept account's written counselling is no live chat and never goes stale here.
-    return (session.getRegistrationType() == ANONYMOUS && claims.accountWasKept(userId))
-        || claims.keepsLoginForOtherCounselling(userId, schedule);
+    if (claims.accountWasKept(userId)) {
+      // A kept account's written counselling is no live chat and never goes stale here.
+      return session.getRegistrationType() == ANONYMOUS;
+    }
+    return claims.keepsLoginForOtherCounselling(userId, schedule);
   }
 
   private boolean tryClaimCleanup(String userId, LiveChatSchedule schedule) {

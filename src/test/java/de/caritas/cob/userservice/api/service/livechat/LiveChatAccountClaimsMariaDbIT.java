@@ -38,6 +38,7 @@ import org.testcontainers.containers.MariaDBContainer;
   LiveChatInactivityFence.class,
   LiveChatFinishExecutor.class,
   LiveChatAccountClaimService.class,
+  GuestAccountRetention.class,
   LiveChatAccountConversionExecutor.class,
   ArchivedBeforeCleanupStart.class
 })

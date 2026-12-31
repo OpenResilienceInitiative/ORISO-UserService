@@ -951,7 +951,7 @@ public interface SessionRepository extends CrudRepository<Session, Long>, Sessio
 
   /**
    * The ended live chats that may go without the account: the guest kept it, or has other
-   * conversations as well (ORISO-Frontend#3066). Read without locks; {@code
+   * conversations or a group chat as well (ORISO-Frontend#3066). Read without locks; {@code
    * LiveChatAccountClaimService#claimOverdueChatOfKeptAccount} checks each one again.
    */
   @Query(
@@ -961,7 +961,8 @@ public interface SessionRepository extends CrudRepository<Session, Long>, Sessio
         AND s.registrationType = de.caritas.cob.userservice.api.model.Session.RegistrationType.ANONYMOUS
         AND (EXISTS (SELECT 1 FROM LiveChatAccountClaim claim WHERE claim.userId = s.user.userId
           AND claim.lifecycle = de.caritas.cob.userservice.api.service.livechat.LiveChatAccountLifecycle.PROMOTED)
-          OR EXISTS (SELECT 1 FROM Session other WHERE other.user = s.user AND other.id <> s.id))
+          OR EXISTS (SELECT 1 FROM Session other WHERE other.user = s.user AND other.id <> s.id)
+          OR EXISTS (SELECT 1 FROM UserChat groupChat WHERE groupChat.user = s.user))
       """)
   List<EndedLiveChat> findEndedLiveChatsOfKeptAccounts(
       @Param("statuses") Set<SessionStatus> statuses);

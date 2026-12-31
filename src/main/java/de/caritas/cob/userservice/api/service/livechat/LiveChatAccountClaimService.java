@@ -43,6 +43,7 @@ public class LiveChatAccountClaimService {
   private final @NonNull SessionRepository sessions;
   private final @NonNull LiveChatAccountClaimRepository records;
   private final @NonNull ArchivedBeforeCleanupStart archivedBeforeCleanupStart;
+  private final @NonNull GuestAccountRetention guestAccounts;
 
   @Transactional(propagation = Propagation.REQUIRES_NEW)
   public LiveChatAccountClaim claimConversion(String userId, String intentId, String password) {
@@ -108,12 +109,15 @@ public class LiveChatAccountClaimService {
   }
 
   /**
-   * Whether an account without a Live Chat claim has more than forgotten live chats. Its login
-   * stays, so only the forgotten chat itself may be ended.
+   * Whether an account has more than forgotten live chats. Its login stays, so only the forgotten
+   * chat itself may be ended. An earlier claim does not change that, it only keeps {@link
+   * #claimCleanup(String, LiveChatSchedule)} from locking the login; a conversion in progress goes
+   * first.
    */
   @Transactional(readOnly = true)
   public boolean keepsLoginForOtherCounselling(String userId, LiveChatSchedule schedule) {
-    if (records.existsById(userId)) return false;
+    if (records.existsByUserIdAndLifecycle(userId, LiveChatAccountLifecycle.PROMOTION_PENDING))
+      return false;
     return users
         .findById(userId)
         .filter(user -> isCounselledElsewhere(user, sessions.findByUser(user), endsNow(schedule)))
@@ -130,14 +134,9 @@ public class LiveChatAccountClaimService {
     return conversations.stream()
             .anyMatch(
                 session ->
-                    !isLiveChat(session)
+                    LiveChatRetention.isRegisteredCounselling(session)
                         || RUNNING.contains(session.getStatus()) && !endsNow.test(session))
         || users.takesPartInGroupChat(user.getUserId());
-  }
-
-  private static boolean isLiveChat(Session session) {
-    return session.getRegistrationType() == RegistrationType.ANONYMOUS
-        || session.isAnonymousStyle();
   }
 
   /**
@@ -155,7 +154,7 @@ public class LiveChatAccountClaimService {
   /**
    * The anonymous clean-up's claim. The candidates were read without locks, and an archived Live
    * Chat can be restored in between (it comes back as ended, its 48 hours start again): under the
-   * guest and session locks {@link LiveChatRetention#endsTheAccount} must still hold in {@code
+   * guest and session locks {@link GuestAccountRetention#accountGoes} must still hold in {@code
    * schedule}, or the guest waits for a later run. {@link #restoreArchivedLiveChat} takes the guest
    * lock first, so a restore and this claim cannot cross.
    */
@@ -165,7 +164,7 @@ public class LiveChatAccountClaimService {
             userId,
             user -> {
               var entries = sessions.findByUserForUpdate(user);
-              return LiveChatRetention.endsTheAccount(entries, schedule)
+              return guestAccounts.accountGoes(userId, entries, schedule)
                   && entries.stream().noneMatch(archivedBeforeCleanupStart::keeps);
             },
             true)
@@ -174,10 +173,11 @@ public class LiveChatAccountClaimService {
 
   /**
    * Marks one overdue live chat for deletion whose account stays: the guest kept it
-   * (ORISO-Admin#1366), or it has conversations that are not over or are registered counselling
-   * (ORISO-Frontend#3066). The account and its other conversations stay. Checked under the locks
-   * {@link #restoreArchivedLiveChat} takes, because the Matrix room goes next and cannot be brought
-   * back: a chat restored since the selection is no longer due, a marked one is no longer restored.
+   * (ORISO-Admin#1366), or it has conversations that are not over, registered counselling or a
+   * group chat (ORISO-Frontend#3066). The account and its other conversations stay. Checked under
+   * the locks {@link #restoreArchivedLiveChat} takes, because the Matrix room goes next and cannot
+   * be brought back: a chat restored since the selection is no longer due, a marked one is no
+   * longer restored.
    *
    * @return whether the chat is marked now
    */
@@ -195,7 +195,7 @@ public class LiveChatAccountClaimService {
     boolean accountWasKept =
         claim != null && claim.getLifecycle() == LiveChatAccountLifecycle.PROMOTED;
     // Then the whole account goes, in the step before this one.
-    if (!accountWasKept && LiveChatRetention.endsTheAccount(entries, schedule)) return false;
+    if (!accountWasKept && guestAccounts.accountGoes(userId, entries, schedule)) return false;
     if (archivedBeforeCleanupStart.guestsKept(Set.of(userId)).contains(userId)) return false;
     var due =
         entries.stream()

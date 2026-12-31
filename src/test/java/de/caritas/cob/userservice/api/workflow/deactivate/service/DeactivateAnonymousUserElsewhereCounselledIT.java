@@ -23,8 +23,11 @@ import de.caritas.cob.userservice.api.port.out.SessionRepository;
 import de.caritas.cob.userservice.api.port.out.UserRepository;
 import de.caritas.cob.userservice.api.service.deletionsettings.SettingTimeline;
 import de.caritas.cob.userservice.api.service.livechat.ArchivedBeforeCleanupStart;
+import de.caritas.cob.userservice.api.service.livechat.GuestAccountRetention;
+import de.caritas.cob.userservice.api.service.livechat.LiveChatAccountClaim;
 import de.caritas.cob.userservice.api.service.livechat.LiveChatAccountClaimRepository;
 import de.caritas.cob.userservice.api.service.livechat.LiveChatAccountClaimService;
+import de.caritas.cob.userservice.api.service.livechat.LiveChatAccountLifecycle;
 import de.caritas.cob.userservice.api.service.livechat.LiveChatInactivityFence;
 import de.caritas.cob.userservice.api.service.livechat.LiveChatPeriods;
 import de.caritas.cob.userservice.api.service.livechat.LiveChatSchedule;
@@ -63,6 +66,7 @@ import org.springframework.transaction.annotation.Transactional;
   JpaAuditingConfiguration.class,
   DeactivateAnonymousUserService.class,
   LiveChatAccountClaimService.class,
+  GuestAccountRetention.class,
   LiveChatInactivityFence.class,
   ArchivedBeforeCleanupStart.class,
   ActionsRegistry.class,
@@ -157,13 +161,11 @@ class DeactivateAnonymousUserElsewhereCounselledIT {
     assertThat(statusOf(forgotten)).isEqualTo(SessionStatus.DONE);
   }
 
-  @ParameterizedTest
-  @EnumSource(RegistrationType.class)
-  void theForgottenChatEnds_andTheLoginStaysForALiveChatThatIsStillRunning(
-      RegistrationType liveChat) {
+  @Test
+  void theForgottenChatEnds_andTheLoginStaysForALiveChatThatIsStillRunning() {
     var anna = adviceSeeker();
     var forgotten = session(anna, HOME, RegistrationType.ANONYMOUS, true);
-    var running = session(anna, OTHER, liveChat, true);
+    var running = session(anna, OTHER, RegistrationType.ANONYMOUS, true);
     jdbc.update("UPDATE session SET update_date = ? WHERE id = ?", LocalDateTime.now(), running);
 
     deactivation.deactivateStaleAnonymousUsers();
@@ -179,6 +181,36 @@ class DeactivateAnonymousUserElsewhereCounselledIT {
 
     verify(identity).deactivateUser(anna);
     assertThat(statusOf(running)).isEqualTo(SessionStatus.DONE);
+  }
+
+  /** It still ends when it is forgotten; no clean-up ever deleted it, before or now. */
+  @Test
+  void aForgottenRegistrationWithTheLiveChatMarkEndsWithoutLockingTheLogin() {
+    var anna = adviceSeeker();
+    var marked = session(anna, HOME, RegistrationType.REGISTERED, true);
+
+    deactivation.deactivateStaleAnonymousUsers();
+
+    verify(identity, never()).deactivateUser(anna);
+    assertThat(statusOf(marked)).isEqualTo(SessionStatus.DONE);
+    assertThat(claims.existsById(anna)).isFalse();
+  }
+
+  /** ORISO-UserService#2063 review: the claim alone kept the chat running forever. */
+  @ParameterizedTest
+  @EnumSource(
+      value = LiveChatAccountLifecycle.class,
+      names = {"PROMOTED", "ANONYMOUS_FINISHED", "FINISH_PENDING", "CLEANUP_STARTED"})
+  void theForgottenChatOfSomebodyWithAnEarlierClaimEnds(LiveChatAccountLifecycle lifecycle) {
+    var anna = adviceSeeker();
+    var forgotten = session(anna, HOME, RegistrationType.ANONYMOUS, true);
+    session(anna, OTHER, RegistrationType.REGISTERED, false);
+    claims.save(new LiveChatAccountClaim(anna, lifecycle));
+
+    deactivation.deactivateStaleAnonymousUsers();
+
+    verify(identity, never()).deactivateUser(anna);
+    assertThat(statusOf(forgotten)).isEqualTo(SessionStatus.DONE);
   }
 
   @Test
