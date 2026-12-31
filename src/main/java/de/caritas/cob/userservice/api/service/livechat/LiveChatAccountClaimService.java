@@ -92,12 +92,12 @@ public class LiveChatAccountClaimService {
   /**
    * The anonymous clean-up's claim. The candidates were read without locks, and an archived Live
    * Chat can be restored in between (it comes back as ended, its 48 hours start again): under the
-   * guest and session locks every session must still be over and older than {@code cutoff}, or the
+   * guest and session locks every session must still be over and due in {@code schedule}, or the
    * guest waits for a later run. {@link #restoreArchivedLiveChat} takes the guest lock first, so a
    * restore and this claim cannot cross.
    */
   @Transactional(propagation = Propagation.REQUIRES_NEW)
-  public boolean claimOverdueCleanup(String userId, LocalDateTime cutoff) {
+  public boolean claimOverdueCleanup(String userId, LiveChatSchedule schedule) {
     return claimCleanup(
             userId,
             user -> {
@@ -106,8 +106,7 @@ public class LiveChatAccountClaimService {
                   .allMatch(
                       session ->
                           LiveChatRetention.RETAINED_STATES.contains(session.getStatus())
-                              && session.getUpdateDate() != null
-                              && session.getUpdateDate().isBefore(cutoff)
+                              && schedule.isDue(session.getUpdateDate())
                               && !archivedBeforeCleanupStart.keeps(session));
             },
             true)
@@ -123,7 +122,7 @@ public class LiveChatAccountClaimService {
    * @return whether the chat is marked now
    */
   @Transactional(propagation = Propagation.REQUIRES_NEW)
-  public boolean claimOverdueChatOfKeptAccount(Long sessionId, LocalDateTime cutoff) {
+  public boolean claimOverdueChatOfKeptAccount(Long sessionId, LiveChatSchedule schedule) {
     var userId = sessions.findUserIdBySessionId(sessionId).orElse(null);
     if (userId == null) return false;
     inactivity.lockIfPresent(userId);
@@ -138,9 +137,7 @@ public class LiveChatAccountClaimService {
             .filter(LiveChatRetention::isLiveChat)
             .filter(session -> session.getRegistrationType() == RegistrationType.ANONYMOUS)
             .filter(session -> LiveChatRetention.RETAINED_STATES.contains(session.getStatus()))
-            .filter(
-                session ->
-                    session.getUpdateDate() != null && session.getUpdateDate().isBefore(cutoff))
+            .filter(session -> schedule.isDue(session.getUpdateDate()))
             .findFirst();
     due.ifPresent(
         session -> {

@@ -17,6 +17,7 @@ import de.caritas.cob.userservice.api.model.Consultant;
 import de.caritas.cob.userservice.api.model.Session;
 import de.caritas.cob.userservice.api.port.out.ConsultantTopicRepository;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
+import de.caritas.cob.userservice.api.service.livechat.LiveChatAcceptance;
 import de.caritas.cob.userservice.api.service.sessionlist.ConsultantSessionEnricher;
 import de.caritas.cob.userservice.api.service.user.UserAccountService;
 import de.caritas.cob.userservice.api.tenant.TenantContext;
@@ -50,6 +51,7 @@ class AnonymousEnquiryConversationListProviderCrossTenantTest {
   @Mock private SessionRepository sessionRepository;
   @Mock private ConsultantSessionEnricher consultantSessionEnricher;
   @Mock private ConsultantTopicRepository consultantTopicRepository;
+  @Mock private LiveChatAcceptance acceptance;
 
   @AfterEach
   void clearTenant() {
@@ -66,7 +68,8 @@ class AnonymousEnquiryConversationListProviderCrossTenantTest {
                 new LiveChatQueuePresence(60, 15),
                 de.caritas.cob.userservice.api.service.chat.CrossTraegerNamesFixture.unrestricted(),
                 userAccountProvider),
-            consultantSessionEnricher);
+            consultantSessionEnricher,
+            acceptance);
     return provider;
   }
 
@@ -143,6 +146,8 @@ class AnonymousEnquiryConversationListProviderCrossTenantTest {
         newProvider().buildConversations(PageableListRequest.builder().count(5).offset(0).build());
 
     assertThat(response.getSessions()).hasSize(1);
+    // ORISO-Frontend#3138: each card says when this counsellor could not accept it.
+    verify(acceptance).markBlocked(response.getSessions(), "consultant-83");
     assertThat(response.getSessions().getFirst().getSession().getSupervision()).isNull();
   }
 

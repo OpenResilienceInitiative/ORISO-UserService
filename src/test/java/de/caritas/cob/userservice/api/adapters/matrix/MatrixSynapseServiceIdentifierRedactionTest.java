@@ -242,6 +242,50 @@ class MatrixSynapseServiceIdentifierRedactionTest {
   }
 
   /**
+   * #1117 review: an unreadable room deletion status must not log the room id. A {@code
+   * RestTemplate} I/O error names the request URL, which carries the room id, and {@code scrub}
+   * only replaces user ids; the pseudonym beside it would be worthless.
+   */
+  @Test
+  void anUnreadableRoomDeletionStatusDoesNotLogTheRoomId() {
+    var config = new MatrixConfig();
+    config.setApiUrl(MATRIX_BASE_URL);
+    config.setAdminUsername("status-admin");
+    config.setAdminPassword("status-admin-password");
+    service =
+        new MatrixSynapseService(
+            config,
+            restTemplate,
+            restTemplate,
+            mock(MatrixRoomClient.class),
+            mock(MatrixMediaClient.class),
+            redactor);
+    var room = "!supervisionSideRoom:matrix.example.com";
+    mockServer
+        .expect(requestTo(MATRIX_BASE_URL + "/_matrix/client/r0/login"))
+        .andRespond(
+            withSuccess("{\"access_token\":\"status-admin-token\"}", MediaType.APPLICATION_JSON));
+    mockServer
+        .expect(requestTo(org.hamcrest.Matchers.containsString("/delete_status")))
+        .andRespond(
+            org.springframework.test.web.client.response.MockRestResponseCreators.withException(
+                new IOException("connection reset")));
+
+    assertThat(service.roomDeletionStatus(room))
+        .isEqualTo(MatrixSynapseService.RoomDeletionStatus.UNKNOWN);
+
+    mockServer.verify();
+    assertThat(logMessages())
+        .isNotEmpty()
+        .allSatisfy(m -> assertThat(m).doesNotContain("supervisionSideRoom"));
+    assertThat(logMessages()).anySatisfy(m -> assertThat(m).contains(redactor.roomPseudonym(room)));
+    // CodeRabbit on #1117: the exception itself names the request URL, so it must not ride along
+    // as the event's throwable either.
+    assertThat(logAppender.list)
+        .allSatisfy(event -> assertThat(event.getThrowableProxy()).isNull());
+  }
+
+  /**
    * A Matrix localpart may contain {@code +}, and form-decoding would turn it into a space — one
    * person with two pseudonyms, in the one place an operator looks for the correlation.
    */

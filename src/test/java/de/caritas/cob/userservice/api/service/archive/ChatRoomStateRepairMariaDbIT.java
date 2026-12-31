@@ -11,11 +11,13 @@ import static org.mockito.Mockito.when;
 
 import de.caritas.cob.userservice.api.adapters.matrix.MatrixSynapseService;
 import de.caritas.cob.userservice.api.exception.httpresponses.CustomValidationHttpStatusException;
+import de.caritas.cob.userservice.api.model.ChatRoomStateTask;
 import de.caritas.cob.userservice.api.port.out.ChatRoomStateTaskRepository;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -46,6 +48,8 @@ import org.springframework.transaction.support.TransactionTemplate;
 class ChatRoomStateRepairMariaDbIT {
 
   private static final String ROOM = "!state-2974:test";
+  private static final String ROOM_SORTED_BEFORE = "!state-2973:test";
+  private static final String ROOM_SORTED_AFTER = "!state-2975:test";
   private static final String ASKER = "room-state-2974";
   private static final Instant NOW = Instant.parse("2026-12-28T12:00:00Z");
 
@@ -94,7 +98,7 @@ class ChatRoomStateRepairMariaDbIT {
 
   @AfterEach
   void clean() {
-    jdbc.update("DELETE FROM chat_room_state_task WHERE matrix_room_id = ?", ROOM);
+    jdbc.update("DELETE FROM chat_room_state_task WHERE matrix_room_id LIKE '!state-297%:test'");
     jdbc.update("DELETE FROM session WHERE user_id = ?", ASKER);
     jdbc.update("DELETE FROM user WHERE user_id = ?", ASKER);
   }
@@ -107,6 +111,22 @@ class ChatRoomStateRepairMariaDbIT {
 
     assertThat(openTasks()).isZero();
     verify(matrix, never()).reopenRoomAfterDeletionUndo(any());
+  }
+
+  /**
+   * A counsellor is deleted together with several circles. The lock on the first room's task also
+   * covered the gap before it, so a second room sorted there waited for its own transaction.
+   */
+  @Test
+  void severalRoomsAreClosedInOneTransaction() {
+    when(matrix.closeRoomForDeletion(any())).thenReturn(true);
+
+    transactions.executeWithoutResult(
+        status -> List.of(ROOM, ROOM_SORTED_BEFORE, ROOM_SORTED_AFTER).forEach(rooms::close));
+
+    assertThat(tasks.findAll())
+        .extracting(ChatRoomStateTask::getMatrixRoomId)
+        .doesNotContain(ROOM, ROOM_SORTED_BEFORE, ROOM_SORTED_AFTER);
   }
 
   /** CodeRabbit on #2025: the first take-back fails too, and the chat would stay read-only. */

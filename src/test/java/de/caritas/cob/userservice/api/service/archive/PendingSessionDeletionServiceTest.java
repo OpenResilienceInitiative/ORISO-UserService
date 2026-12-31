@@ -13,13 +13,16 @@ import de.caritas.cob.userservice.api.model.ConversationType;
 import de.caritas.cob.userservice.api.model.Session;
 import de.caritas.cob.userservice.api.model.Session.SessionStatus;
 import de.caritas.cob.userservice.api.model.SessionDeletionRequester;
+import de.caritas.cob.userservice.api.model.TemporaryAccountSnapshot;
 import de.caritas.cob.userservice.api.model.User;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
 import de.caritas.cob.userservice.api.port.out.UserRepository;
 import de.caritas.cob.userservice.api.service.deletionsettings.DeletionSettingsService;
+import de.caritas.cob.userservice.api.service.deletionsettings.SettingTimeline;
 import de.caritas.cob.userservice.api.service.livechat.ArchivedBeforeCleanupStart;
+import de.caritas.cob.userservice.api.service.livechat.LiveChatPeriods;
+import de.caritas.cob.userservice.api.service.livechat.LiveChatSchedule;
 import de.caritas.cob.userservice.api.service.session.DeletionNoticeService;
-import de.caritas.cob.userservice.api.service.temporaryaccount.LiveChatRetentionPeriod;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionAuditOutcome;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionAuditTargetType;
 import de.caritas.cob.userservice.api.workflow.delete.service.DeletionAuditService;
@@ -46,7 +49,7 @@ class PendingSessionDeletionServiceTest {
   @Mock DeletionAuditService deletionAuditService;
   @Mock DeletionSettingsService deletionSettingsService;
   @Mock DeletedChatRooms deletedChatRooms;
-  @Mock LiveChatRetentionPeriod liveChatRetentionPeriod;
+  @Mock LiveChatPeriods liveChatPeriods;
   @Mock ArchivedBeforeCleanupStart archivedBeforeCleanupStart;
   @Mock DeletionNoticeService deletionNoticeService;
 
@@ -64,7 +67,7 @@ class PendingSessionDeletionServiceTest {
             deletionAuditService,
             deletionSettingsService,
             deletedChatRooms,
-            liveChatRetentionPeriod,
+            liveChatPeriods,
             archivedBeforeCleanupStart,
             deletionNoticeService,
             Clock.fixed(NOW, ZoneOffset.UTC));
@@ -117,6 +120,43 @@ class PendingSessionDeletionServiceTest {
             eq("7"),
             eq(3L),
             eq(DeletionAuditOutcome.SCHEDULED));
+  }
+
+  /** The guest clean-up holds the user row, so that row decides which of the two goes first. */
+  @Test
+  void schedule_locksTheAdviceSeekerBeforeTheChat() {
+    service.schedule(session(SessionStatus.IN_PROGRESS));
+
+    var order = org.mockito.Mockito.inOrder(userRepository, sessionRepository);
+    order.verify(userRepository).lockFresh("asker-1");
+    order.verify(sessionRepository).lockFresh(7L);
+  }
+
+  /** The chat was read before the clean-up committed; the locked user row shows that it started. */
+  @Test
+  void schedule_storesNothingOnceTheGuestAccountsDeletionStarted() {
+    var session = session(SessionStatus.IN_PROGRESS);
+    session.setMatrixRoomId("!room:oriso.test");
+    var snapshot = new TemporaryAccountSnapshot();
+    snapshot.setDeletionStartedAt(NOW_UTC);
+    var guest = new User();
+    guest.setUserId("asker-1");
+    guest.setTemporaryAccountSnapshot(snapshot);
+    org.mockito.Mockito.when(userRepository.lockFresh("asker-1"))
+        .thenReturn(java.util.Optional.of(guest));
+
+    assertThatThrownBy(() -> service.schedule(session))
+        .isInstanceOfSatisfying(
+            CustomValidationHttpStatusException.class,
+            refused ->
+                assertThat(refused.getCustomHttpHeaders().getFirst("X-Reason"))
+                    .isEqualTo("TEMPORARY_ACCOUNT_DELETED"));
+
+    assertThat(session.isDeletionPending()).isFalse();
+    assertThat(session.getStatus()).isEqualTo(SessionStatus.IN_PROGRESS);
+    verify(sessionRepository, never()).save(any());
+    org.mockito.Mockito.verifyNoInteractions(
+        deletedChatRooms, deletionAuditService, deletionNoticeService);
   }
 
   /** ADR-049: read-only for everyone, so Matrix takes no more messages either. */
@@ -228,14 +268,13 @@ class PendingSessionDeletionServiceTest {
   void schedule_ofAKeptAccountGuestsEndedLiveChat_promisesNoDateAfterItsCleanUp() {
     var chat = liveChat(SessionStatus.DONE);
     chat.setUpdateDate(NOW_UTC.minusHours(1));
-    org.mockito.Mockito.when(liveChatRetentionPeriod.minutes()).thenReturn(48 * 60);
     org.mockito.Mockito.when(archivedBeforeCleanupStart.guestsKept(java.util.Set.of("asker-1")))
         .thenReturn(java.util.Set.of());
 
     var due = service.schedule(chat);
 
-    // Ended 1 of 48 hours ago: due in 47 hours, gone with the next hourly run.
-    assertThat(due).isEqualTo(NOW_UTC.plusHours(48));
+    // Ended 1 of 48 hours ago: the promised latest moment is in 47 hours.
+    assertThat(due).isEqualTo(NOW_UTC.plusHours(47));
     assertThat(chat.getDeletionDueAt()).isEqualTo(due).isBefore(NOW_UTC.plusDays(14));
   }
 
@@ -252,7 +291,9 @@ class PendingSessionDeletionServiceTest {
     var chat = session(status);
     chat.setRegistrationType(Session.RegistrationType.ANONYMOUS);
     chat.setConversationType(ConversationType.LIVE_CHAT);
-    org.mockito.Mockito.lenient().when(liveChatRetentionPeriod.minutes()).thenReturn(47 * 60);
+    org.mockito.Mockito.lenient()
+        .when(liveChatPeriods.deletion())
+        .thenReturn(new LiveChatSchedule(SettingTimeline.always(Duration.ofHours(48)), NOW_UTC));
     return chat;
   }
 
@@ -346,7 +387,7 @@ class PendingSessionDeletionServiceTest {
             deletionAuditService,
             deletionSettingsService,
             deletedChatRooms,
-            liveChatRetentionPeriod,
+            liveChatPeriods,
             archivedBeforeCleanupStart,
             deletionNoticeService,
             Clock.fixed(tenDaysLater, ZoneOffset.UTC));

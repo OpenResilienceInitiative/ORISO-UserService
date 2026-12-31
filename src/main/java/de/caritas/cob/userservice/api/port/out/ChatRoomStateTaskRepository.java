@@ -26,9 +26,8 @@ public interface ChatRoomStateTaskRepository extends JpaRepository<ChatRoomState
       nativeQuery = true)
   void start(@Param("room") String matrixRoomId, @Param("now") LocalDateTime now);
 
-  @Modifying
-  @Query("DELETE FROM ChatRoomStateTask task WHERE task.matrixRoomId = :room")
-  int deleteByRoom(@Param("room") String matrixRoomId);
+  @Query("SELECT task.id FROM ChatRoomStateTask task WHERE task.matrixRoomId = :room")
+  Long findIdByRoom(@Param("room") String matrixRoomId);
 
   @Lock(LockModeType.PESSIMISTIC_WRITE)
   @Query("SELECT task FROM ChatRoomStateTask task WHERE task.matrixRoomId = :room")

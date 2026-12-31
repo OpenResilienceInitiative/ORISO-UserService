@@ -10,8 +10,11 @@ import de.caritas.cob.userservice.api.model.Session.RegistrationType;
 import de.caritas.cob.userservice.api.model.Session.SessionStatus;
 import de.caritas.cob.userservice.api.model.User;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
+import de.caritas.cob.userservice.api.service.deletionsettings.SettingTimeline;
 import de.caritas.cob.userservice.api.service.livechat.ArchivedBeforeCleanupStart;
+import de.caritas.cob.userservice.api.service.livechat.LiveChatSchedule;
 import de.caritas.cob.userservice.api.service.session.LiveChatRetention;
+import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
@@ -39,15 +42,8 @@ class AnonymousUserDeletionCandidatesTest {
   @Mock private SessionRepository sessionRepository;
   @Mock private ArchivedBeforeCleanupStart archivedBeforeCleanupStart;
 
-  @Mock
-  private de.caritas.cob.userservice.api.service.temporaryaccount.LiveChatRetentionPeriod
-      retentionPeriod;
-
   @BeforeEach
   public void setUp() {
-    org.mockito.Mockito.lenient()
-        .when(retentionPeriod.minutes())
-        .thenReturn(DELETION_PERIOD_MINUTES);
     org.mockito.Mockito.lenient()
         .when(archivedBeforeCleanupStart.snapshot())
         .thenReturn(session -> false);
@@ -57,7 +53,7 @@ class AnonymousUserDeletionCandidatesTest {
   void findOverdueAnonymousUserIds_Should_onlyConsiderEndedOrArchivedAnonymousSessions() {
     when(sessionRepository.findByStatusInAndRegistrationType(any(), any())).thenReturn(List.of());
 
-    deletionCandidates.findOverdueAnonymousUserIds();
+    deletionCandidates.findOverdueAnonymousUserIds(schedule());
 
     verify(sessionRepository)
         .findByStatusInAndRegistrationType(
@@ -69,7 +65,7 @@ class AnonymousUserDeletionCandidatesTest {
     // Product decision Dec 2026: an archived Live Chat is removed like an ended one.
     whenRepositoryReturnsUserSessionsWithStatus(SessionStatus.IN_ARCHIVE);
 
-    assertThat(deletionCandidates.findOverdueAnonymousUserIds()).containsExactly(USER_ID);
+    assertThat(deletionCandidates.findOverdueAnonymousUserIds(schedule())).containsExactly(USER_ID);
   }
 
   @Test
@@ -80,7 +76,7 @@ class AnonymousUserDeletionCandidatesTest {
     when(archivedBeforeCleanupStart.snapshot())
         .thenReturn(session -> session.getStatus() == SessionStatus.IN_ARCHIVE);
 
-    assertThat(deletionCandidates.findOverdueAnonymousUserIds()).isEmpty();
+    assertThat(deletionCandidates.findOverdueAnonymousUserIds(schedule())).isEmpty();
   }
 
   @Test
@@ -102,14 +98,15 @@ class AnonymousUserDeletionCandidatesTest {
         .thenReturn(List.of(unmarked, marked, othersChat));
     when(archivedBeforeCleanupStart.snapshot()).thenReturn(session -> session.getId() == 11L);
 
-    assertThat(deletionCandidates.findOverdueAnonymousUserIds()).containsExactly("other-guest");
+    assertThat(deletionCandidates.findOverdueAnonymousUserIds(schedule()))
+        .containsExactly("other-guest");
   }
 
   @Test
   void findOverdueAnonymousUserIds_Should_returnUserId_When_sessionsAreEndedAndArchived() {
     whenRepositoryReturnsUserSessionsWithStatus(SessionStatus.DONE, SessionStatus.IN_ARCHIVE);
 
-    assertThat(deletionCandidates.findOverdueAnonymousUserIds()).containsExactly(USER_ID);
+    assertThat(deletionCandidates.findOverdueAnonymousUserIds(schedule())).containsExactly(USER_ID);
   }
 
   @Test
@@ -121,7 +118,7 @@ class AnonymousUserDeletionCandidatesTest {
     when(sessionRepository.findByStatusInAndRegistrationType(any(), any()))
         .thenReturn(new ArrayList<>(userSessions));
 
-    assertThat(deletionCandidates.findOverdueAnonymousUserIds()).isEmpty();
+    assertThat(deletionCandidates.findOverdueAnonymousUserIds(schedule())).isEmpty();
   }
 
   @Test
@@ -151,28 +148,28 @@ class AnonymousUserDeletionCandidatesTest {
                     .filter(s -> LiveChatRetention.RETAINED_STATES.contains(s.getStatus()))
                     .toList()));
 
-    assertThat(deletionCandidates.findOverdueAnonymousUserIds()).isEmpty();
+    assertThat(deletionCandidates.findOverdueAnonymousUserIds(schedule())).isEmpty();
   }
 
   @Test
   void findOverdueAnonymousUserIds_Should_returnNothing_When_noSessionIsAvailable() {
     when(sessionRepository.findByStatusInAndRegistrationType(any(), any())).thenReturn(List.of());
 
-    assertThat(deletionCandidates.findOverdueAnonymousUserIds()).isEmpty();
+    assertThat(deletionCandidates.findOverdueAnonymousUserIds(schedule())).isEmpty();
   }
 
   @Test
   void findOverdueAnonymousUserIds_Should_returnNothing_When_noSessionIsOver() {
     whenRepositoryReturnsUserSessionsWithStatus(getAnyStatusWhichIsNotOver());
 
-    assertThat(deletionCandidates.findOverdueAnonymousUserIds()).isEmpty();
+    assertThat(deletionCandidates.findOverdueAnonymousUserIds(schedule())).isEmpty();
   }
 
   @Test
   void findOverdueAnonymousUserIds_Should_returnNothing_When_notAllSessionsAreDone() {
     whenRepositoryReturnsUserSessionsWithStatus(SessionStatus.IN_PROGRESS, SessionStatus.DONE);
 
-    assertThat(deletionCandidates.findOverdueAnonymousUserIds()).isEmpty();
+    assertThat(deletionCandidates.findOverdueAnonymousUserIds(schedule())).isEmpty();
   }
 
   @ParameterizedTest
@@ -181,7 +178,7 @@ class AnonymousUserDeletionCandidatesTest {
       LocalDateTime updateDate) {
     whenRepositoryReturnsOneUserSessionUpdatedAt(updateDate);
 
-    assertThat(deletionCandidates.findOverdueAnonymousUserIds()).isEmpty();
+    assertThat(deletionCandidates.findOverdueAnonymousUserIds(schedule())).isEmpty();
   }
 
   @ParameterizedTest
@@ -190,14 +187,21 @@ class AnonymousUserDeletionCandidatesTest {
       LocalDateTime overdueUpdateDate) {
     whenRepositoryReturnsOneUserSessionUpdatedAt(overdueUpdateDate);
 
-    assertThat(deletionCandidates.findOverdueAnonymousUserIds()).containsExactly(USER_ID);
+    assertThat(deletionCandidates.findOverdueAnonymousUserIds(schedule())).containsExactly(USER_ID);
   }
 
   @Test
   void findOverdueAnonymousUserIds_Should_returnEachUserOnce_When_userHasSeveralDoneSessions() {
     whenRepositoryReturnsUserSessionsWithStatus(SessionStatus.DONE, SessionStatus.DONE);
 
-    assertThat(deletionCandidates.findOverdueAnonymousUserIds()).containsExactly(USER_ID);
+    assertThat(deletionCandidates.findOverdueAnonymousUserIds(schedule())).containsExactly(USER_ID);
+  }
+
+  /** Due exactly after the period: the minute the job runs early is added here. */
+  private static LiveChatSchedule schedule() {
+    return new LiveChatSchedule(
+        SettingTimeline.always(Duration.ofMinutes(DELETION_PERIOD_MINUTES + 1)),
+        LocalDateTime.now());
   }
 
   private SessionStatus[] getAnyStatusWhichIsNotOver() {
@@ -256,7 +260,7 @@ class AnonymousUserDeletionCandidatesTest {
   private static List<LocalDateTime> createUpdateDatesWithinDeletionPeriod() {
     LocalDateTime now = LocalDateTime.now();
     LocalDateTime oneSecondWithinDeletionPeriod =
-        now.minusMinutes(DELETION_PERIOD_MINUTES).plusSeconds(1);
+        now.minusMinutes(DELETION_PERIOD_MINUTES).plusSeconds(20);
     LocalDateTime timeInTheFuture = now.plusSeconds(20);
 
     return List.of(now, oneSecondWithinDeletionPeriod, timeInTheFuture);

@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anySet;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -11,14 +12,18 @@ import static org.mockito.Mockito.when;
 import de.caritas.cob.userservice.api.adapters.web.dto.AgencyDTO;
 import de.caritas.cob.userservice.api.exception.httpresponses.CustomValidationHttpStatusException;
 import de.caritas.cob.userservice.api.exception.httpresponses.customheader.HttpStatusExceptionReason;
+import de.caritas.cob.userservice.api.model.Consultant;
 import de.caritas.cob.userservice.api.model.ConsultantAgency;
 import de.caritas.cob.userservice.api.port.out.ConsultantAgencyRepository;
+import de.caritas.cob.userservice.api.port.out.ConsultantRepository;
 import de.caritas.cob.userservice.api.port.out.ConsultantTopicRepository;
 import de.caritas.cob.userservice.api.service.agency.AgencyService;
 import de.caritas.cob.userservice.api.service.dpa.NewCounsellingDpaPolicy;
 import de.caritas.cob.userservice.api.tenant.TenantContext;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Set;
+import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
@@ -37,6 +42,7 @@ class LiveChatCentreGateTest {
 
   @Mock private ConsultantTopicRepository consultantTopicRepository;
   @Mock private ConsultantAgencyRepository consultantAgencyRepository;
+  @Mock private ConsultantRepository consultantRepository;
   @Mock private AgencyService agencyService;
   @Mock private NewCounsellingDpaPolicy dpaPolicy;
   @InjectMocks private LiveChatCentreGate gate;
@@ -55,6 +61,12 @@ class LiveChatCentreGateTest {
     when(consultantTopicRepository.findConsultantIdsByTopicId(TOPIC))
         .thenAnswer(
             call -> TenantContext.isTechnicalOrSuperAdminContext() ? List.of("c") : List.of());
+    when(consultantRepository.findByIdInAndDeleteDateIsNull(Set.of("c")))
+        .thenAnswer(
+            call ->
+                TenantContext.isTechnicalOrSuperAdminContext()
+                    ? List.of(counsellor("c", 1L))
+                    : List.of());
     when(consultantAgencyRepository.findByConsultantIdInAndDeleteDateIsNull(Set.of("c")))
         .thenAnswer(
             call -> {
@@ -99,10 +111,85 @@ class LiveChatCentreGateTest {
   }
 
   @Test
-  void leavesTheDecisionToAcceptanceWhenACentreIsMissingFromTheAnswer() {
+  void leavesTheDecisionToAcceptanceWhenACentreIsUnreadable() {
     givenRelations(1L, 2L);
-    when(agencyService.getAgenciesWithoutCaching(any()))
+    when(agencyService.getAgenciesWithoutCaching(List.of(1L, 2L)))
         .thenReturn(List.of(centre(1L).legalTextsMissing(true)));
+    when(agencyService.getAgenciesWithoutCaching(List.of(2L)))
+        .thenThrow(new IllegalStateException());
+
+    assertAllowed();
+  }
+
+  @Test
+  void ignoresACentreThatNoLongerExists() {
+    // An assignment left over from a deleted centre (#86) must not let the guest queue in vain.
+    givenRelations(1L, 2L);
+    when(agencyService.getAgenciesWithoutCaching(List.of(1L, 2L)))
+        .thenReturn(List.of(centre(1L).legalTextsMissing(true)));
+    when(agencyService.getAgenciesWithoutCaching(List.of(2L))).thenReturn(List.of());
+
+    assertRefused("CENTRE_LEGAL_TEXTS_MISSING");
+  }
+
+  @Test
+  void leavesTheDecisionToAcceptanceForACounsellorWhoseOnlyCentreNoLongerExists() {
+    // They accept without a centre, under the AVV of their own Träger.
+    givenCounsellors(counsellor("c", 1L), counsellor("d", 2L));
+    givenRelations(relation("c", 1L), relation("d", 2L));
+    when(agencyService.getAgenciesWithoutCaching(List.of(1L, 2L)))
+        .thenReturn(List.of(centre(1L).legalTextsMissing(true)));
+    when(agencyService.getAgenciesWithoutCaching(List.of(2L))).thenReturn(List.of());
+
+    assertAllowed();
+  }
+
+  @Test
+  void admitsWhenAnotherCounsellorsCentreDoesNotOfferTheTopicBesideADeletedOne() {
+    givenAnnaIsBlockedAndBenHas(relation("ben", 2L), relation("ben", 3L));
+    when(agencyService.getAgenciesWithoutCaching(List.of(1L, 2L, 3L)))
+        .thenReturn(List.of(centre(1L).legalTextsMissing(true), centre(2L).topicIds(List.of(99L))));
+    when(agencyService.getAgenciesWithoutCaching(List.of(3L))).thenReturn(List.of());
+
+    assertAllowed();
+  }
+
+  @Test
+  void admitsWhenAnotherCounsellorHasNoActiveCentreAssignment() {
+    givenAnnaIsBlockedAndBenHas();
+    when(agencyService.getAgenciesWithoutCaching(List.of(1L)))
+        .thenReturn(List.of(centre(1L).legalTextsMissing(true)));
+
+    assertAllowed();
+  }
+
+  @Test
+  void refusesWhenTheAgreementOfTheCounsellorWithoutACentreForbidsNewCounselling() {
+    givenAnnaIsBlockedAndBenHas();
+    when(agencyService.getAgenciesWithoutCaching(List.of(1L)))
+        .thenReturn(List.of(centre(1L).legalTextsMissing(true)));
+    givenRefusedAgreement(2L);
+
+    assertRefused("DPA_NEW_COUNSELLING_NOT_ALLOWED");
+  }
+
+  @Test
+  void ignoresADeletedCounsellor() {
+    when(consultantTopicRepository.findConsultantIdsByTopicId(TOPIC))
+        .thenReturn(List.of("anna", "gone"));
+    when(consultantRepository.findByIdInAndDeleteDateIsNull(Set.of("anna", "gone")))
+        .thenReturn(List.of(counsellor("anna", 1L)));
+    when(consultantAgencyRepository.findByConsultantIdInAndDeleteDateIsNull(Set.of("anna")))
+        .thenReturn(List.of(relation("anna", 1L)));
+    when(agencyService.getAgenciesWithoutCaching(List.of(1L)))
+        .thenReturn(List.of(centre(1L).legalTextsMissing(true)));
+
+    assertRefused("CENTRE_LEGAL_TEXTS_MISSING");
+  }
+
+  @Test
+  void leavesOnlyInactiveCentresToTheWaitingRoom() {
+    givenCentres(centre(1L).offline(true));
 
     assertAllowed();
   }
@@ -160,7 +247,11 @@ class LiveChatCentreGateTest {
   @Test
   void admitsForACounsellorWhoseCentreDoesNotListTheTopic() {
     // Accepting then binds no centre; the agreement of the counsellor's own Träger decides.
-    givenCentres(centre(1L).tenantId(1L), centre(2L).tenantId(2L).topicIds(List.of(99L)));
+    givenCounsellors(counsellor("c", 1L), counsellor("d", 2L));
+    givenRelations(relation("c", 1L), relation("d", 2L));
+    when(agencyService.getAgenciesWithoutCaching(any()))
+        .thenReturn(
+            List.of(centre(1L).tenantId(1L), centre(2L).tenantId(2L).topicIds(List.of(99L))));
     givenRefusedAgreement(1L);
 
     assertAllowed();
@@ -206,9 +297,31 @@ class LiveChatCentreGateTest {
   }
 
   private void givenRelations(Long... agencyIds) {
-    when(consultantTopicRepository.findConsultantIdsByTopicId(TOPIC)).thenReturn(List.of("c"));
-    when(consultantAgencyRepository.findByConsultantIdInAndDeleteDateIsNull(Set.of("c")))
-        .thenReturn(List.of(agencyIds).stream().map(LiveChatCentreGateTest::relation).toList());
+    givenCounsellors(counsellor("c", 1L));
+    givenRelations(
+        Arrays.stream(agencyIds)
+            .map(LiveChatCentreGateTest::relation)
+            .toArray(ConsultantAgency[]::new));
+  }
+
+  private void givenRelations(ConsultantAgency... relations) {
+    when(consultantAgencyRepository.findByConsultantIdInAndDeleteDateIsNull(anySet()))
+        .thenReturn(List.of(relations));
+  }
+
+  /** Anna's only centre 1 offers the topic; Ben belongs to another Träger. */
+  private void givenAnnaIsBlockedAndBenHas(ConsultantAgency... bens) {
+    givenCounsellors(counsellor("anna", 1L), counsellor("ben", 2L));
+    givenRelations(
+        Stream.concat(Stream.of(relation("anna", 1L)), Arrays.stream(bens))
+            .toArray(ConsultantAgency[]::new));
+  }
+
+  private void givenCounsellors(Consultant... counsellors) {
+    var ids = Arrays.stream(counsellors).map(Consultant::getId).toList();
+    when(consultantTopicRepository.findConsultantIdsByTopicId(TOPIC)).thenReturn(ids);
+    when(consultantRepository.findByIdInAndDeleteDateIsNull(Set.copyOf(ids)))
+        .thenReturn(List.of(counsellors));
   }
 
   private static AgencyDTO centre(Long id) {
@@ -216,6 +329,20 @@ class LiveChatCentreGateTest {
   }
 
   private static ConsultantAgency relation(Long agencyId) {
-    return ConsultantAgency.builder().agencyId(agencyId).build();
+    return relation("c", agencyId);
+  }
+
+  private static ConsultantAgency relation(String consultantId, Long agencyId) {
+    return ConsultantAgency.builder()
+        .consultant(counsellor(consultantId, null))
+        .agencyId(agencyId)
+        .build();
+  }
+
+  private static Consultant counsellor(String id, Long tenantId) {
+    var consultant = new Consultant();
+    consultant.setId(id);
+    consultant.setTenantId(tenantId);
+    return consultant;
   }
 }

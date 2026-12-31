@@ -109,8 +109,9 @@ ORISO-Frontend#3104) the Frontend names an advice seeker colour + shape
 (`src/utils/anonName/setNames.ts`) over every pair the Frontend can roll and
 writes `src/main/resources/identity/set-pseudonym-names.json`: the handle bases
 and the display names without their four digits. Colour + shape pairs that the
-Frontend never rolls because they read as a symbol (yellow star, pink triangle,
-red cross and others) are not in it. A Frontend checkout without
+Frontend never rolls because they read as a symbol (yellow star, red cross, a
+triangle in any colour and others) are not in it. Accounts that already have
+such a name keep it: the list is only checked when a new name is chosen. A Frontend checkout without
 `setNames.ts` leaves that file unchecked.
 This requires Node 24. Avatar generation and selection remain independent.
 
