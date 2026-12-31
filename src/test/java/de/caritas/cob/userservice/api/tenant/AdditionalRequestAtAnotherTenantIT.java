@@ -18,6 +18,7 @@ import de.caritas.cob.userservice.api.model.User;
 import de.caritas.cob.userservice.api.port.out.EventNotificationRepository;
 import de.caritas.cob.userservice.api.port.out.IdentityLogin;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
+import de.caritas.cob.userservice.api.port.out.UserAgencyRepository;
 import de.caritas.cob.userservice.api.port.out.UserRepository;
 import de.caritas.cob.userservice.api.service.session.DeletionNoticeService;
 import java.net.URI;
@@ -78,6 +79,7 @@ class AdditionalRequestAtAnotherTenantIT {
   @Autowired private TenantFixtures fixtures;
   @Autowired private SessionRepository sessions;
   @Autowired private UserRepository users;
+  @Autowired private UserAgencyRepository memberships;
   @Autowired private EventNotificationRepository notifications;
   @Autowired private DeletionNoticeService deletionNotices;
   @Autowired private PlatformTransactionManager transactions;
@@ -91,6 +93,7 @@ class AdditionalRequestAtAnotherTenantIT {
   @MockitoBean private MatrixSynapseService matrix;
   private MockRestServiceServer downstream;
   private boolean otherTenantActive = true;
+  private boolean groupChatConsultingType = false;
 
   private User asker;
   private Session homeSession;
@@ -139,7 +142,9 @@ class AdditionalRequestAtAnotherTenantIT {
       return "[" + agencyObject(HOME_AGENCY, HOME) + "," + agencyObject(OTHER_AGENCY, OTHER) + "]";
     }
     if (path.endsWith("/consultingtypes/1/extended")) {
-      return "{\"id\":1,\"registration\":{},\"groupChat\":{\"isGroupChat\":false}}";
+      return "{\"id\":1,\"registration\":{},\"groupChat\":{\"isGroupChat\":"
+          + groupChatConsultingType
+          + "}}";
     }
     if (path.equals("/tenant/public/single") || path.equals("/tenant/public/id/41")) {
       return "{\"id\":41,\"subdomain\":\"synthetic41\",\"active\":true}";
@@ -308,6 +313,53 @@ class AdditionalRequestAtAnotherTenantIT {
     // The guards of calls and message events look the conversation up by its room.
     assertThat(Tenants.in(HOME, () -> sessions.findByMatrixRoomId(ROOM))).isEmpty();
     assertThatAnnouncingReachesNobody("$staff");
+  }
+
+  /**
+   * Product decision of 31 December 2026: such an account could neither find nor write in the new
+   * conversation, so the request is refused before anything is stored.
+   */
+  @ParameterizedTest
+  @ValueSource(strings = {"consultant", "restricted-agency-admin", "single-tenant-admin"})
+  void anAccountWithAnyStaffRoleSendsNoRequestToAnotherTenant(String staffRole) throws Exception {
+    signIn(asker.getUserId(), asker.getUsername(), HOME, "user", staffRole);
+
+    for (var isGroupChat : List.of(false, true)) {
+      groupChatConsultingType = isGroupChat;
+      for (var endpoint : List.of("session", "consultingType")) {
+        var refused = send("POST", "/users/askers/" + endpoint + "/new", request(OTHER_AGENCY));
+        assertThat(refused.statusCode()).as(endpoint + refused.body()).isEqualTo(403);
+      }
+    }
+
+    Tenants.acrossAll(
+        () -> {
+          assertThat(sessions.findByUserUserId(asker.getUserId()))
+              .extracting(Session::getId)
+              .containsExactly(homeSession.getId());
+          assertThat(memberships.findByUser(asker)).isEmpty();
+        });
+  }
+
+  /** Platform admins act in the technical tenant, where the filter is off. */
+  @Test
+  void anAccountThatIsAlsoAPlatformAdminSendsNoRequestToAnotherTenant() throws Exception {
+    signIn(asker.getUserId(), asker.getUsername(), 0L, "user", "tenant-admin");
+
+    var refused = send("POST", "/users/askers/session/new", request(OTHER_AGENCY));
+
+    assertThat(refused.statusCode()).as(refused.body()).isEqualTo(403);
+    assertThat(Tenants.acrossAll(() -> sessions.findByUserUserId(asker.getUserId()))).hasSize(1);
+  }
+
+  @Test
+  void anAccountWithAStaffRoleStillSendsRequestsInItsOwnTenant() throws Exception {
+    signIn(asker.getUserId(), asker.getUsername(), HOME, "user", "consultant");
+
+    createdSessionId = created(send("POST", "/users/askers/session/new", request(HOME_AGENCY)));
+
+    var stored = Tenants.acrossAll(() -> sessions.findById(createdSessionId)).orElseThrow();
+    assertThat(stored.getTenantId()).isEqualTo(HOME);
   }
 
   /** The account goes with all its chats, so the counsellors of both Träger are told. */

@@ -768,7 +768,8 @@ paths:
         400:
           description: BAD REQUEST - invalid/incomplete request or body object
         403:
-          description: FORBIDDEN - no/invalid role/authorization or CSRF token
+          description: FORBIDDEN - no/invalid role/authorization or CSRF token, or an account that
+            also holds a staff role asks a centre of another tenant
         409:
           description: CONFLICT - user is already registered for provided topic
           content:
