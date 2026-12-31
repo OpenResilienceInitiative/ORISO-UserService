@@ -28,3 +28,6 @@ rc_login:
   address:
     per_second: 1
     burst_count: 20
+  account:
+    per_second: 1
+    burst_count: 20

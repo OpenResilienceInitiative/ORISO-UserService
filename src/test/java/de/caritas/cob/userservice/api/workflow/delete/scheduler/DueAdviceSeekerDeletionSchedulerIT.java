@@ -2,6 +2,7 @@ package de.caritas.cob.userservice.api.workflow.delete.scheduler;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.Mockito.atLeast;
 import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.never;
@@ -113,12 +114,15 @@ class DueAdviceSeekerDeletionSchedulerIT {
     matrixAccounts.close(counsellor.getId());
 
     verify(matrixSynapseService, never()).deactivateWithoutErasure(matrixId);
+    verify(matrixSynapseService).resetPasswordAndLogOut(matrixId);
     assertThat(isMatrixAccountClosed(counsellor)).isFalse();
 
     matrixAccounts.close(counsellor.getId());
 
     var order = inOrder(matrixSynapseService);
-    order.verify(matrixSynapseService, times(2)).keepRoomOwnedWithout(room, matrixId);
+    order.verify(matrixSynapseService).keepRoomOwnedWithout(room, matrixId);
+    order.verify(matrixSynapseService).resetPasswordAndLogOut(matrixId);
+    order.verify(matrixSynapseService).keepRoomOwnedWithout(room, matrixId);
     order.verify(matrixSynapseService).deactivateWithoutErasure(matrixId);
     assertThat(isMatrixAccountClosed(counsellor)).isTrue();
   }
@@ -160,6 +164,7 @@ class DueAdviceSeekerDeletionSchedulerIT {
 
     verify(matrixSynapseService, never()).deactivateUser(matrixId);
     verify(matrixSynapseService, never()).deactivateWithoutErasure(matrixId);
+    verify(matrixSynapseService, atLeast(2)).resetPasswordAndLogOut(matrixId);
     assertThat(isMatrixAccountClosed(counsellor)).isFalse();
 
     when(matrixSynapseService.keepRoomOwnedWithout(room, matrixId)).thenReturn(true);

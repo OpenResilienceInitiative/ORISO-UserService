@@ -8,6 +8,7 @@ import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.is;
 import static org.hamcrest.Matchers.notNullValue;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
@@ -278,6 +279,91 @@ public class DeleteMatrixConsultantActionTest {
         new ConsultantDeletionWorkflowDTO(consultant, new ArrayList<>());
 
     assertDoesNotThrow(() -> deleteMatrixConsultantAction.execute(workflowDTO));
+  }
+
+  @Test
+  public void execute_Should_lockTheDeletedCounsellorOut_When_aKeptRoomCannotBePrepared() {
+    givenKeptRoomWithPowerHandedOver(false);
+
+    deleteMatrixConsultantAction.execute(deletedKeptRoomWorkflow(deletedConsultant()));
+
+    var order = inOrder(matrixSynapseService);
+    order.verify(matrixSynapseService).keepRoomOwnedWithout(MATRIX_ROOM_ID, MATRIX_USER_ID);
+    order.verify(matrixSynapseService).resetPasswordAndLogOut(MATRIX_USER_ID);
+    verify(matrixSynapseService, never()).deactivateUser(any());
+  }
+
+  @Test
+  public void execute_Should_lockTheDeletedCounsellorOut_When_theRoomsCannotBeLookedUp() {
+    when(chatRepository.findAllById(any())).thenThrow(new IllegalStateException("database"));
+    var workflowDTO = deletedKeptRoomWorkflow(deletedConsultant());
+
+    deleteMatrixConsultantAction.execute(workflowDTO);
+
+    verify(matrixSynapseService).resetPasswordAndLogOut(MATRIX_USER_ID);
+    assertThat(workflowDTO.getDeletionWorkflowErrors(), hasSize(1));
+  }
+
+  @Test
+  public void execute_Should_notLockAnAccountThatSomebodyElseUses() {
+    when(chatRepository.findAllById(any())).thenThrow(new IllegalStateException("database"));
+    when(userRepository.isMatrixAccountUsedByAnother(MATRIX_USER_ID, CONSULTANT_ID))
+        .thenReturn(true);
+
+    deleteMatrixConsultantAction.execute(deletedKeptRoomWorkflow(deletedConsultant()));
+
+    verify(matrixSynapseService, never()).resetPasswordAndLogOut(any());
+  }
+
+  @Test
+  public void execute_Should_notLockTheAccountOfAReleasedUsername() {
+    when(chatRepository.findAllById(any())).thenThrow(new IllegalStateException("database"));
+    var consultant = deletedConsultant();
+    consultant.setUsername("deleted:" + CONSULTANT_ID);
+
+    deleteMatrixConsultantAction.execute(deletedKeptRoomWorkflow(consultant));
+
+    verify(matrixSynapseService, never()).resetPasswordAndLogOut(any());
+  }
+
+  /** The action also rolls back half-created accounts: nobody deleted those. */
+  @Test
+  public void execute_Should_notLockAnAccountThatNobodyDeleted() {
+    givenKeptRoomWithPowerHandedOver(false);
+
+    deleteMatrixConsultantAction.execute(keptRoomWorkflow());
+
+    verify(matrixSynapseService, never()).resetPasswordAndLogOut(any());
+  }
+
+  @Test
+  public void keepRoomsOwnedBeforeClosing_Should_reportThePreparationFailure_When_lockingFails() {
+    var chat = groupChat(CONSULTANT_ID, MATRIX_ROOM_ID);
+    when(chatRepository.findByChatOwnerId(CONSULTANT_ID)).thenReturn(List.of(chat));
+    when(chatRepository.findAllById(any())).thenReturn(List.of(chat));
+    when(matrixSynapseService.resetPasswordAndLogOut(MATRIX_USER_ID))
+        .thenThrow(new IllegalStateException("homeserver"));
+    var consultant = deletedConsultant();
+
+    var failure =
+        assertThrows(
+            IllegalStateException.class,
+            () -> deleteMatrixConsultantAction.keepRoomsOwnedBeforeClosing(consultant));
+
+    assertThat(failure.getMessage(), is("Unable to delete Matrix user account"));
+    verify(matrixSynapseService).resetPasswordAndLogOut(MATRIX_USER_ID);
+  }
+
+  private Consultant deletedConsultant() {
+    var consultant = consultantWithMatrixUserId();
+    consultant.setDeleteDate(java.time.LocalDateTime.now());
+    return consultant;
+  }
+
+  private ConsultantDeletionWorkflowDTO deletedKeptRoomWorkflow(Consultant consultant) {
+    var workflowDTO = new ConsultantDeletionWorkflowDTO(consultant, new ArrayList<>());
+    workflowDTO.getKeptRoomIds().add(MATRIX_ROOM_ID);
+    return workflowDTO;
   }
 
   private Consultant consultantWithMatrixUserId() {

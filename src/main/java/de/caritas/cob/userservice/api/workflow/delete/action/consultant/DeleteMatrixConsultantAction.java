@@ -24,12 +24,15 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import lombok.NonNull;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Component;
 
 /** Action to delete a Matrix user account and associated counselling rooms. */
+@Slf4j
 @Component
 public class DeleteMatrixConsultantAction extends DeleteMatrixUserAction
     implements ActionCommand<ConsultantDeletionWorkflowDTO> {
@@ -70,9 +73,11 @@ public class DeleteMatrixConsultantAction extends DeleteMatrixUserAction
   public void execute(ConsultantDeletionWorkflowDTO actionTarget) {
     try {
       Consultant consultant = actionTarget.getConsultant();
-      var sessionRooms = roomsOfSessionsHeldBy(consultant);
+      var sessionRooms = lockingOutOnFailure(consultant, () -> roomsOfSessionsHeldBy(consultant));
       // Read before anything is purged: when this fails, the next run tries again.
-      var groupRooms = roomsOfGroupsThatOutlive(actionTarget, sessionRooms);
+      var groupRooms =
+          lockingOutOnFailure(
+              consultant, () -> roomsOfGroupsThatOutlive(actionTarget, sessionRooms));
       sessionRooms.stream()
           .filter(room -> !groupRooms.contains(room))
           .forEach(this::purgeMatrixRoom);
@@ -88,7 +93,12 @@ public class DeleteMatrixConsultantAction extends DeleteMatrixUserAction
         // took the released name, which reactivated the account for them (#1489).
         return;
       }
-      keepRoomsOwned(groupRooms, consultant.getMatrixUserId());
+      lockingOutOnFailure(
+          consultant,
+          () -> {
+            keepRoomsOwned(groupRooms, consultant.getMatrixUserId());
+            return null;
+          });
       deactivateMatrixUser(consultant.getMatrixUserId());
     } catch (Exception e) {
       appendErrorsForSourceType(
@@ -105,9 +115,18 @@ public class DeleteMatrixConsultantAction extends DeleteMatrixUserAction
    * chats go is not decided yet, so each one that is not being deleted counts as staying.
    *
    * @throws RuntimeException if a room could not be looked up or prepared; the account must then
-   *     stay open
+   *     stay open, and the person is locked out of it
    */
   public void keepRoomsOwnedBeforeClosing(Consultant leaving) {
+    lockingOutOnFailure(
+        leaving,
+        () -> {
+          prepareRoomsOfOneDeletedAtOnce(leaving);
+          return null;
+        });
+  }
+
+  private void prepareRoomsOfOneDeletedAtOnce(Consultant leaving) {
     var target = new ConsultantDeletionWorkflowDTO(leaving, new ArrayList<>());
     var sessionRooms =
         TenantContext.supplyAcrossTenants(
@@ -118,6 +137,49 @@ public class DeleteMatrixConsultantAction extends DeleteMatrixUserAction
               return roomsOfSessionsHeldBy(leaving);
             });
     keepRoomsOwned(roomsOfGroupsThatOutlive(target, sessionRooms), leaving.getMatrixUserId());
+  }
+
+  /**
+   * While the rooms cannot be prepared, the account has to stay open for the next run, but the
+   * deleted person must not use it until then. Each failed run locks them out again.
+   */
+  private <T> T lockingOutOnFailure(Consultant leaving, Supplier<T> preparation) {
+    try {
+      return preparation.get();
+    } catch (RuntimeException failure) {
+      lockOut(leaving);
+      throw failure;
+    }
+  }
+
+  /**
+   * Resets the password and ends all logins, without leaving a room or deactivating. Only for a
+   * deleted counsellor, and under the same guards as the deactivation: never an account that may be
+   * somebody else's by now. Never throws, so that the preparation's own failure is reported.
+   */
+  private void lockOut(Consultant leaving) {
+    var matrixUserId = leaving.getMatrixUserId();
+    try {
+      if (isBlank(matrixUserId)
+          || leaving.getDeleteDate() == null
+          || leaving.isMatrixAccountClosed()
+          || usernameAlreadyReleased(leaving)
+          || MatrixAccountUse.isUsedByAnotherPerson(
+              consultantRepository, userRepository, matrixUserId, leaving.getId())) {
+        return;
+      }
+      if (!matrixSynapseService.resetPasswordAndLogOut(matrixUserId)) {
+        log.error(
+            "Could not lock deleted counsellor {} out of their Matrix account; the next run tries"
+                + " again",
+            leaving.getId());
+      }
+    } catch (RuntimeException exception) {
+      log.error(
+          "Could not lock deleted counsellor {} out of their Matrix account",
+          leaving.getId(),
+          exception);
+    }
   }
 
   private List<String> roomsOfSessionsHeldBy(Consultant consultant) {
