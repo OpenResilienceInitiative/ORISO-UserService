@@ -10,7 +10,11 @@ import static org.springframework.test.util.ReflectionTestUtils.setField;
 
 import de.caritas.cob.userservice.api.port.out.EventNotificationRepository;
 import de.caritas.cob.userservice.api.testutil.NonUtcDefaultZone;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.LocalTime;
+import java.time.ZoneOffset;
+import java.util.TimeZone;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -38,6 +42,7 @@ class EventNotificationRetentionServiceTest {
   @Test
   void purge_appliesBothCutoffsFromTheConfiguredPeriods() {
     LocalDateTime before = LocalDateTime.now();
+    LocalDate utcBefore = LocalDate.now(ZoneOffset.UTC);
 
     eventNotificationRetentionService.purgeExpiredNotifications();
     LocalDateTime after = LocalDateTime.now();
@@ -51,9 +56,21 @@ class EventNotificationRetentionServiceTest {
     // which would round down on any elapsed time and make the test a coin flip.
     assertThat(readCutoff.getValue())
         .isBetween(
-            before.toLocalDate().minusDays(90).atStartOfDay(),
-            after.toLocalDate().minusDays(90).atStartOfDay());
+            utcBefore.minusDays(90).atStartOfDay(),
+            LocalDate.now(ZoneOffset.UTC).minusDays(90).atStartOfDay());
     assertThat(absoluteCutoff.getValue()).isBetween(before.minusDays(365), after.minusDays(365));
+  }
+
+  /** read_date is a UTC day, so the server's own calendar day must not move the read cutoff. */
+  @Test
+  void purge_countsReadDaysInUtcWhenTheLocalDateDiffers() {
+    boolean afternoon = LocalTime.now(ZoneOffset.UTC).getHour() >= 12;
+    TimeZone.setDefault(TimeZone.getTimeZone(afternoon ? "Etc/GMT-12" : "Etc/GMT+12"));
+
+    eventNotificationRetentionService.purgeExpiredNotifications();
+
+    verify(eventNotificationRepository)
+        .deleteReadBefore(LocalDate.now(ZoneOffset.UTC).minusDays(90).atStartOfDay());
   }
 
   @Test

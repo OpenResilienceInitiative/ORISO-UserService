@@ -19,6 +19,8 @@ import java.util.Set;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /** Runs the real case-handover-log SQL: scope, filters and names together. */
 class CaseHandoverLogsQueryTest {
@@ -101,10 +103,10 @@ class CaseHandoverLogsQueryTest {
   }
 
   /** ORISO-Admin#1786: a display name that is only the login is no name to show. */
-  @Test
-  void names_Should_BeTheRealName_When_TheDisplayNameIsTheLogin() {
-    db.consultant(
-        "ling", "ling.bouvier_at_oriso.org", "ling.bouvier_at_oriso.org", "Ling", "Bouvier");
+  @ParameterizedTest
+  @ValueSource(strings = {"ling.bouvier_at_oriso.org", "ling.bouvier"})
+  void names_Should_BeTheRealName_When_TheDisplayNameIsTheLogin(String login) {
+    db.consultant("ling", login, login, "Ling", "Bouvier");
     db.session(5, 4L, 7L);
     db.handover(206, 5, "GRANTED", "ling", LocalDateTime.of(2026, 12, 5, 9, 0));
     db.jdbc.update(
