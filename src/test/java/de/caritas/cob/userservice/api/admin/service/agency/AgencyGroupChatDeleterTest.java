@@ -3,9 +3,10 @@ package de.caritas.cob.userservice.api.admin.service.agency;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.lenient;
-import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
@@ -15,12 +16,15 @@ import de.caritas.cob.userservice.api.adapters.web.dto.AgencyDTO;
 import de.caritas.cob.userservice.api.model.Chat;
 import de.caritas.cob.userservice.api.model.Chat.ChatInterval;
 import de.caritas.cob.userservice.api.model.Consultant;
+import de.caritas.cob.userservice.api.model.Session;
+import de.caritas.cob.userservice.api.model.User;
 import de.caritas.cob.userservice.api.port.out.ChatAgencyRepository;
 import de.caritas.cob.userservice.api.port.out.ChatAgencyRow;
 import de.caritas.cob.userservice.api.port.out.ChatRepository;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
 import de.caritas.cob.userservice.api.service.ChatService;
 import de.caritas.cob.userservice.api.service.agency.AgencyService;
+import de.caritas.cob.userservice.api.service.archive.SessionDeleteService;
 import de.caritas.cob.userservice.api.service.chat.GroupChatMatrixCleanupService;
 import de.caritas.cob.userservice.api.service.matrixgroup.ChatMatrixRoomHistory;
 import de.caritas.cob.userservice.api.tenant.TenantContext;
@@ -56,6 +60,8 @@ class AgencyGroupChatDeleterTest {
   @Mock private ChatMatrixRoomHistory roomHistory;
   @Mock private GroupChatMatrixCleanupService matrixCleanup;
   @Mock private PlatformTransactionManager transactionManager;
+  @Mock private SessionRepository sessionRepository;
+  @Mock private SessionDeleteService sessionDeleteService;
 
   private AgencyGroupChatDeleter deleter;
 
@@ -70,7 +76,8 @@ class AgencyGroupChatDeleterTest {
             roomHistory,
             matrixCleanup,
             transactionManager,
-            mock(SessionRepository.class));
+            sessionRepository,
+            sessionDeleteService);
   }
 
   /**
@@ -111,6 +118,87 @@ class AgencyGroupChatDeleterTest {
     order.verify(chatService).deleteChatRecords(scheduled);
     order.verify(matrixCleanup).purgeUnjournaledRoom(CURRENT_ROOM);
     order.verify(transactionManager).commit(any());
+  }
+
+  /**
+   * Nothing would delete it once the chat is gone. It may be another Träger's, which a Träger admin
+   * who deletes the centre does not see.
+   */
+  @Test
+  void deleteChatsOf_Should_deleteTheTechnicalSessionWithItsChat() {
+    TenantContext.setCurrentTenant(1L);
+    var circle = chat(1L, false, false);
+    given(circle);
+    var technical = sessionOf("group-chat-system-9");
+    when(sessionRepository.findByMatrixRoomId(CURRENT_ROOM))
+        .thenAnswer(
+            call ->
+                Optional.of(technical)
+                    .filter(session -> TenantContext.isTechnicalOrSuperAdminContext()));
+    // The deletion reads the row again: without this it would silently find nothing.
+    doAnswer(
+            call -> {
+              assertThat(TenantContext.isTechnicalOrSuperAdminContext()).isTrue();
+              return null;
+            })
+        .when(sessionDeleteService)
+        .deleteTechnicalSession(technical);
+    when(matrixCleanup.purgeUnjournaledRoom(CURRENT_ROOM)).thenReturn(true);
+
+    assertThat(deleter.deleteChatsOf(AGENCY).count()).isEqualTo(1);
+
+    var order = inOrder(chatService, sessionDeleteService, matrixCleanup);
+    order.verify(chatService).deleteChatRecords(circle);
+    order.verify(sessionDeleteService).deleteTechnicalSession(technical);
+    order.verify(matrixCleanup).purgeUnjournaledRoom(CURRENT_ROOM);
+    assertThat(TenantContext.getCurrentTenant()).isEqualTo(1L);
+  }
+
+  @Test
+  void deleteChatsOf_Should_keepAndReportTheChat_When_itsTechnicalSessionStays_andRetryNextCall() {
+    var circle = chat(1L, false, false);
+    given(circle);
+    var technical = sessionOf("group-chat-system-9");
+    when(sessionRepository.findByMatrixRoomId(CURRENT_ROOM)).thenReturn(Optional.of(technical));
+    doThrow(new IllegalStateException("Session not deleted"))
+        .doNothing()
+        .when(sessionDeleteService)
+        .deleteTechnicalSession(technical);
+
+    var first = deleter.deleteChatsOf(AGENCY);
+
+    assertThat(first.count()).isZero();
+    assertThat(first.failedChatIds()).containsExactly(1L);
+    // The records come back with the rollback, and the room must still be there for them.
+    verify(transactionManager).rollback(any());
+    verify(transactionManager, never()).commit(any());
+    verify(matrixCleanup, never()).purgeUnjournaledRoom(any());
+
+    when(matrixCleanup.purgeUnjournaledRoom(CURRENT_ROOM)).thenReturn(true);
+    var second = deleter.deleteChatsOf(AGENCY);
+
+    assertThat(second.count()).isEqualTo(1);
+    assertThat(second.failedChatIds()).isEmpty();
+    verify(transactionManager).commit(any());
+  }
+
+  @Test
+  void deleteChatsOf_Should_leaveACounsellingCaseAndTheClosedCaseOfAPrivateChatAlone() {
+    var circle = chat(1L, false, false);
+    given(circle);
+    lenient()
+        .when(sessionRepository.findByMatrixRoomId(CURRENT_ROOM))
+        .thenReturn(Optional.of(sessionOf("an-advice-seeker")));
+    when(matrixCleanup.purgeUnjournaledRoom(CURRENT_ROOM)).thenReturn(true);
+    assertThat(deleter.deleteChatsOf(AGENCY).count()).isEqualTo(1);
+
+    circle.setMembersOnly(true);
+    lenient()
+        .when(sessionRepository.findByMatrixRoomId(CURRENT_ROOM))
+        .thenReturn(Optional.of(sessionOf("group-chat-system-1")));
+    assertThat(deleter.deleteChatsOf(AGENCY).count()).isEqualTo(1);
+
+    verify(sessionDeleteService, never()).deleteTechnicalSession(any());
   }
 
   @Test
@@ -272,6 +360,14 @@ class AgencyGroupChatDeleterTest {
   @AfterEach
   void clearTenant() {
     TenantContext.clear();
+  }
+
+  private static Session sessionOf(String userId) {
+    var user = new User();
+    user.setUserId(userId);
+    var session = new Session();
+    session.setUser(user);
+    return session;
   }
 
   private static AgencyDTO centre(Long id, Long tenantId) {

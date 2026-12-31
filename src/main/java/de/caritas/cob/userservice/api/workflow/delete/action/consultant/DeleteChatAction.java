@@ -6,16 +6,20 @@ import static org.apache.commons.collections4.CollectionUtils.isNotEmpty;
 
 import de.caritas.cob.userservice.api.actions.ActionCommand;
 import de.caritas.cob.userservice.api.adapters.matrix.MatrixSynapseService;
+import de.caritas.cob.userservice.api.admin.service.asker.GroupChatSystemAccounts;
 import de.caritas.cob.userservice.api.model.Chat;
 import de.caritas.cob.userservice.api.model.Consultant;
 import de.caritas.cob.userservice.api.port.out.ChatMatrixRoomRepository;
 import de.caritas.cob.userservice.api.port.out.ChatRepository;
+import de.caritas.cob.userservice.api.port.out.SessionRepository;
+import de.caritas.cob.userservice.api.service.archive.SessionDeleteService;
 import de.caritas.cob.userservice.api.workflow.delete.model.ConsultantDeletionWorkflowDTO;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionTargetType;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionWorkflowError;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 import java.util.function.BooleanSupplier;
 import lombok.NonNull;
@@ -23,6 +27,8 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.lang3.StringUtils;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 /** Action to delete chats owned by a {@link Consultant}. */
 @Slf4j
@@ -39,6 +45,9 @@ public class DeleteChatAction implements ActionCommand<ConsultantDeletionWorkflo
   private final @NonNull de.caritas.cob.userservice.api.service.matrixgroup
           .GroupMatrixLifecycleCleanup
       participationHistory;
+  private final @NonNull SessionRepository sessionRepository;
+  private final @NonNull SessionDeleteService sessionDeleteService;
+  private final @NonNull PlatformTransactionManager transactionManager;
 
   /**
    * Purges the Matrix rooms of all chats and deletes the chats in the database. Only the chat's
@@ -154,7 +163,8 @@ public class DeleteChatAction implements ActionCommand<ConsultantDeletionWorkflo
           if (!runStillOwned.getAsBoolean()) {
             return;
           }
-          chatService.deleteChatRecords(chat);
+          new TransactionTemplate(transactionManager)
+              .executeWithoutResult(status -> deleteWithTechnicalSession(chat));
         }
       } catch (Exception e) {
         log.error("UserService delete workflow error: ", e);
@@ -168,5 +178,21 @@ public class DeleteChatAction implements ActionCommand<ConsultantDeletionWorkflo
                 .build());
       }
     }
+  }
+
+  /**
+   * Marking the account deletes the technical session of a group chat already, unless the chat was
+   * to be handed over (ORISO-Frontend#3066). Without its chat nothing would ever delete it. The
+   * session of a members-only chat is closed with the chat's records.
+   */
+  private void deleteWithTechnicalSession(Chat chat) {
+    chatService.deleteChatRecords(chat);
+    if (chat.isMembersOnly()) {
+      return;
+    }
+    Optional.ofNullable(chat.getMatrixRoomId())
+        .flatMap(sessionRepository::findByMatrixRoomId)
+        .filter(GroupChatSystemAccounts::isTechnicalSession)
+        .ifPresent(sessionDeleteService::deleteTechnicalSession);
   }
 }

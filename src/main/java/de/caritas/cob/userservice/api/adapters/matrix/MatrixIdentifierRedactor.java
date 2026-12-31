@@ -1,5 +1,6 @@
 package de.caritas.cob.userservice.api.adapters.matrix;
 
+import de.caritas.cob.userservice.api.port.out.MatrixLogScrubber;
 import jakarta.annotation.PostConstruct;
 import java.nio.charset.StandardCharsets;
 import java.security.InvalidKeyException;
@@ -31,7 +32,7 @@ import org.springframework.web.util.UriUtils;
  */
 @Slf4j
 @Component
-public class MatrixIdentifierRedactor {
+public class MatrixIdentifierRedactor implements MatrixLogScrubber {
 
   private static final String ALGORITHM = "HmacSHA256";
   private static final int TOKEN_HEX_CHARS = 12;
@@ -152,6 +153,7 @@ public class MatrixIdentifierRedactor {
    * @param text arbitrary free text, may be {@code null}
    * @return the text with Matrix user ids replaced, or {@code "null"} for {@code null}
    */
+  @Override
   public synchronized String scrub(String text) {
     if (text == null) {
       return "null";

@@ -175,7 +175,13 @@ class DeleteMatrixDeletionWorkflowTest {
             org.mockito.Mockito.mock(de.caritas.cob.userservice.api.service.ChatService.class),
             org.mockito.Mockito.mock(
                 de.caritas.cob.userservice.api.service.matrixgroup.GroupMatrixLifecycleCleanup
-                    .class))
+                    .class),
+            org.mockito.Mockito.mock(
+                de.caritas.cob.userservice.api.port.out.SessionRepository.class),
+            org.mockito.Mockito.mock(
+                de.caritas.cob.userservice.api.service.archive.SessionDeleteService.class),
+            org.mockito.Mockito.mock(
+                org.springframework.transaction.PlatformTransactionManager.class))
         .execute(workflowDTO);
 
     verify(matrixSynapseService, times(1)).purgeRoom(GROUP_CHAT_ROOM_ID);

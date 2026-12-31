@@ -259,6 +259,7 @@ class DeletionLifecycleServiceTest {
     consultant.setDeletionPauseReason("legal hold");
     consultant.setDeletionPausedBy("admin-1");
     consultant.setDeletionPauseCreatedAt(now);
+    consultant.setHandOverGroupsElsewhere(true);
     return consultant;
   }
 
@@ -275,6 +276,7 @@ class DeletionLifecycleServiceTest {
     assertThat(consultant.getDeletionPauseReason()).isNull();
     assertThat(consultant.getDeletionPausedBy()).isNull();
     assertThat(consultant.getDeletionPauseCreatedAt()).isNull();
+    assertThat(consultant.getHandOverGroupsElsewhere()).isNull();
   }
 
   /** ORISO-Frontend#2974: an archived circle can keep the account for days; that is no window. */

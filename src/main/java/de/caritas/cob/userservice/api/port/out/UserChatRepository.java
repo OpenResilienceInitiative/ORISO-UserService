@@ -19,5 +19,11 @@ public interface UserChatRepository extends CrudRepository<UserChat, Long> {
 
   List<UserChat> findByChat(Chat chat);
 
+  /** The Träger of the advice seekers who take part in the chat. */
+  @Query(
+      "select distinct u.tenantId from UserChat uc join uc.user u"
+          + " where uc.chat.id = :chatId and u.tenantId is not null")
+  Set<Long> findTenantIdsOfAdviceSeekers(Long chatId);
+
   List<UserChat> findByUser(User user);
 }

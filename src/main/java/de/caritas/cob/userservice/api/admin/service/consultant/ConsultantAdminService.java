@@ -227,15 +227,20 @@ public class ConsultantAdminService {
 
   /**
    * Marks the {@link Consultant} as deleted, whatever circles they lead: for the deletion of a
-   * whole Träger or counselling centre, where the circles go too.
+   * whole Träger or counselling centre, where the circles go too, except those at a centre of
+   * another Träger (ORISO-Frontend#3066).
    *
    * @param consultantId the consultant id
    * @param forceDeleteSessions
    */
   @Transactional
   public void markConsultantForDeletion(String consultantId, Boolean forceDeleteSessions) {
+    var groupsElsewhere = groupsAtOtherCentres.decide(consultantId, true);
     markWithTimeToCancel(
-        consultantId, pictureStore.lockActiveConsultant(consultantId), forceDeleteSessions);
+        consultantId,
+        pictureStore.lockActiveConsultant(consultantId),
+        forceDeleteSessions,
+        groupsElsewhere);
   }
 
   /**
@@ -245,18 +250,24 @@ public class ConsultantAdminService {
   @Transactional
   public void markConsultantForDeletionWithoutDecision(
       String consultantId, boolean forceDeleteSessions) {
+    var groupsElsewhere = groupsAtOtherCentres.decide(consultantId, false);
     markWithTimeToCancel(
         consultantId,
         staffCircleService.lockForDeletionWithoutDecision(consultantId),
-        forceDeleteSessions);
+        forceDeleteSessions,
+        groupsElsewhere);
   }
 
   private void markWithTimeToCancel(
-      String consultantId, Consultant locked, Boolean forceDeleteSessions) {
+      String consultantId,
+      Consultant locked,
+      Boolean forceDeleteSessions,
+      GroupsAtOtherCentres.Decision groupsElsewhere) {
     markForDeletion(
         consultantId,
         locked,
         forceDeleteSessions,
+        groupsElsewhere,
         () -> {},
         consultant ->
             deletionLifecycleService.beginConsultantDeletion(
@@ -276,12 +287,14 @@ public class ConsultantAdminService {
       boolean forceDeleteSessions,
       StaffCircleRule shownRule,
       List<CircleDecision> circleDecisions) {
+    var groupsElsewhere = groupsAtOtherCentres.decide(consultantId, false);
     var plan = staffCircleService.prepare(consultantId, shownRule, circleDecisions);
     var outcome = new AtomicReference<Outcome>();
     markForDeletion(
         consultantId,
         plan.leaving(),
         forceDeleteSessions,
+        groupsElsewhere,
         () -> outcome.set(staffCircleService.carryOut(plan)),
         consultant ->
             deletionLifecycleService.beginImmediateConsultantDeletion(
@@ -289,11 +302,15 @@ public class ConsultantAdminService {
     return outcome.get();
   }
 
-  /** The caller holds the counsellor's row. */
+  /**
+   * The caller holds the counsellor's row, and has asked what becomes of the groups at other
+   * centres before that: the question goes to another service.
+   */
   private void markForDeletion(
       String consultantId,
       Consultant consultant,
       Boolean forceDeleteSessions,
+      GroupsAtOtherCentres.Decision groupsElsewhere,
       Runnable circles,
       Consumer<Consultant> beginDeletion) {
     // One date for the counsellor and the relations removed with it: that pair marks the agencies
@@ -302,8 +319,11 @@ public class ConsultantAdminService {
     this.consultantPreDeletionService.performPreDeletionSteps(
         consultant, forceDeleteSessions, deletedAt);
 
+    // Settled now, so the hard deletion does what the sessions deleted here are based on.
+    consultant.setHandOverGroupsElsewhere(groupsElsewhere.handsOver());
+
     if (Boolean.TRUE.equals(forceDeleteSessions)) {
-      deleteAndUnassignSessions(consultant);
+      deleteAndUnassignSessions(consultant, groupsElsewhere);
       log.info(
           "User with id {}, who has roles {}, has deleted in-progress and archived sessions of consultant with id {}",
           authenticatedUser.getUserId(),
@@ -381,8 +401,9 @@ public class ConsultantAdminService {
         DeletionAuditOutcome.CANCELLED);
   }
 
-  private void deleteAndUnassignSessions(Consultant consultant) {
-    deleteSessionsInProgressOrArchived(consultant);
+  private void deleteAndUnassignSessions(
+      Consultant consultant, GroupsAtOtherCentres.Decision groupsElsewhere) {
+    deleteSessionsInProgressOrArchived(consultant, groupsElsewhere);
     unassignNewOrInitialSessions(consultant);
   }
 
@@ -407,7 +428,8 @@ public class ConsultantAdminService {
         .distinct();
   }
 
-  private void deleteSessionsInProgressOrArchived(Consultant consultant) {
+  private void deleteSessionsInProgressOrArchived(
+      Consultant consultant, GroupsAtOtherCentres.Decision groupsElsewhere) {
     var sessions =
         sessionRepository.findByConsultantAndStatusIn(
             consultant, Lists.newArrayList(IN_PROGRESS, IN_ARCHIVE));
@@ -423,7 +445,7 @@ public class ConsultantAdminService {
         session -> {
           // A group chat at another Träger's centre is handed over when the account goes; its
           // technical session goes along.
-          if (groupsAtOtherCentres.keepsTechnicalSession(session, consultant)) {
+          if (groupsAtOtherCentres.keepsTechnicalSession(session, consultant, groupsElsewhere)) {
             return;
           }
           // The case of a members-only chat lives with the chat: it goes to a remaining

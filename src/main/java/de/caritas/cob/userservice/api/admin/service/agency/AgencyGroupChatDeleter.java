@@ -1,11 +1,13 @@
 package de.caritas.cob.userservice.api.admin.service.agency;
 
+import de.caritas.cob.userservice.api.admin.service.asker.GroupChatSystemAccounts;
 import de.caritas.cob.userservice.api.model.Chat;
 import de.caritas.cob.userservice.api.port.out.ChatAgencyRepository;
 import de.caritas.cob.userservice.api.port.out.ChatAgencyRow;
 import de.caritas.cob.userservice.api.port.out.ChatRepository;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
 import de.caritas.cob.userservice.api.service.ChatService;
+import de.caritas.cob.userservice.api.service.archive.SessionDeleteService;
 import de.caritas.cob.userservice.api.service.chat.GroupChatMatrixCleanupService;
 import de.caritas.cob.userservice.api.service.matrixgroup.ChatMatrixRoomHistory;
 import de.caritas.cob.userservice.api.tenant.TenantContext;
@@ -64,6 +66,7 @@ public class AgencyGroupChatDeleter {
   private final @NonNull GroupChatMatrixCleanupService matrixCleanup;
   private final @NonNull PlatformTransactionManager transactionManager;
   private final @NonNull SessionRepository sessionRepository;
+  private final @NonNull SessionDeleteService sessionDeleteService;
 
   /** The group chats that go with the Beratungsstelle: those with another centre do not. */
   public long countChatsOf(Long agencyId) {
@@ -225,9 +228,29 @@ public class AgencyGroupChatDeleter {
     }
     roomHistory.preparedNextRoom(chat).ifPresent(rooms::add);
     chatService.deleteChatRecords(chat);
+    deleteTechnicalSession(chat);
     // Last, inside this transaction: a room that stays open rolls the deletion back.
     rooms.forEach(room -> purgeStrictly(chat.getId(), room));
     return true;
+  }
+
+  /**
+   * Marking the owner leaves the technical session where the chat may be handed over later. Without
+   * its chat nothing would ever delete it. A members-only chat closes its case with its records.
+   */
+  private void deleteTechnicalSession(Chat chat) {
+    if (chat.isMembersOnly() || StringUtils.isBlank(chat.getMatrixRoomId())) {
+      return;
+    }
+    // It may be another Träger's by now, which the admin of this one does not see. The deletion
+    // reads the row once more: outside this context it would find nothing and not fail either.
+    TenantContext.runIn(
+        TenantContext.TECHNICAL_TENANT_ID,
+        () ->
+            sessionRepository
+                .findByMatrixRoomId(chat.getMatrixRoomId())
+                .filter(GroupChatSystemAccounts::isTechnicalSession)
+                .ifPresent(sessionDeleteService::deleteTechnicalSession));
   }
 
   private void purgeStrictly(Long chatId, String room) {
