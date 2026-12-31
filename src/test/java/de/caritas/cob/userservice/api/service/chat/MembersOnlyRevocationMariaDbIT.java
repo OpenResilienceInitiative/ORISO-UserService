@@ -105,7 +105,8 @@ class MembersOnlyRevocationMariaDbIT {
             mock(GroupModeratorPowerService.class),
             mock(CallIdentityErasure.class),
             roomCleanup,
-            new TechnicalSessionHome(sessions, users, participants, chatRooms));
+            new TechnicalSessionHome(sessions, users, participants, chatRooms),
+            mock(de.caritas.cob.userservice.api.adapters.matrix.MatrixSynapseService.class));
   }
 
   @AfterEach

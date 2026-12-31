@@ -343,6 +343,7 @@ class StaffAccountDeletionMariaDbIT {
     when(membership.ensureOwnerCanInvite(any(), any())).thenReturn(true);
     var matrix = mock(MatrixSynapseService.class);
     when(matrix.memberPowerLevel(any(), any())).thenReturn(Optional.of(100));
+    when(matrix.isOnlyRoomOwner(any(), any())).thenReturn(Optional.of(false));
     var accounts = mock(AgencySilentMembershipService.class);
     when(accounts.ensureMatrixAccount(any())).thenReturn("@c:test");
     var takeover =
@@ -370,7 +371,8 @@ class StaffAccountDeletionMariaDbIT {
             mock(GroupModeratorPowerService.class),
             mock(CallIdentityErasure.class),
             mock(TeamDiscussionRoomCleanupService.class),
-            new TechnicalSessionHome(sessions, users, participants, chatRooms));
+            new TechnicalSessionHome(sessions, users, participants, chatRooms),
+            matrix);
 
     transactions.executeWithoutResult(
         ignored -> {
@@ -551,7 +553,8 @@ class StaffAccountDeletionMariaDbIT {
                   mock(GroupModeratorPowerService.class),
                   mock(CallIdentityErasure.class),
                   mock(TeamDiscussionRoomCleanupService.class),
-                  new TechnicalSessionHome(sessions, users, participants, chatRooms));
+                  new TechnicalSessionHome(sessions, users, participants, chatRooms),
+                  mock(MatrixSynapseService.class));
 
           transactions.executeWithoutResult(
               ignored -> revocation.revokeAllAccessOf(consultants.findById(A).orElseThrow()));

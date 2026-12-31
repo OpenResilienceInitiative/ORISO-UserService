@@ -436,8 +436,10 @@ class GroupChatParticipantReconciliationServiceTest {
 
     service.reconcile(series, List.of());
 
-    var order = Mockito.inOrder(moderatorPower, membershipService);
+    var order = Mockito.inOrder(moderatorPower, revocation, membershipService);
     order.verify(moderatorPower).reconcileOrFail(series, "@removed:matrix", null);
+    // A private room's last owner-level holder hands the room on before leaving it.
+    order.verify(revocation).keepRoomOwnedBeforeLeave(series, removedAccount);
     order
         .verify(membershipService)
         .removeRosterMemberAndConfirm("!group:matrix", "@removed:matrix");

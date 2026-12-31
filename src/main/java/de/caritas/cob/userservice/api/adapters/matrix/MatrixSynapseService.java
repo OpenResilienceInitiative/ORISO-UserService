@@ -2431,6 +2431,61 @@ public class MatrixSynapseService implements MatrixUserClient, MatrixRoomMembers
             != MatrixRoomClient.PowerRaise.FAILED;
   }
 
+  /**
+   * Whether {@code matrixUserId} is the only joined member at the owner's level, so that nobody
+   * could manage the room any more once they leave it.
+   *
+   * @return empty when Matrix cannot tell; {@code false} also for a room Synapse confirms is gone
+   */
+  public java.util.Optional<Boolean> isOnlyRoomOwner(String roomId, String matrixUserId) {
+    var state = readRoomState(roomId);
+    if (state.isEmpty()) {
+      return isRoomConfirmedGone(roomId)
+          ? java.util.Optional.of(false)
+          : java.util.Optional.empty();
+    }
+    try {
+      var owners =
+          joinedRoomOwners(
+              state.get(),
+              powerLevelsOf(state.get()),
+              MatrixRoomClient.unlimitedCreators(state.get()));
+      return java.util.Optional.of(owners.equals(java.util.List.of(matrixUserId)));
+    } catch (RuntimeException unreadableState) {
+      log.warn(
+          "The power levels of room {} could not be read ({})",
+          redactor.roomPseudonym(roomId),
+          unreadableState.getClass().getSimpleName());
+      return java.util.Optional.empty();
+    }
+  }
+
+  /**
+   * Gives a successor the owner's level with the owner's own token, so the technical admin never
+   * enters the room. Never throws and logs no Matrix user ID.
+   *
+   * @return true only when the room state read back shows the successor at the owner's level
+   */
+  public boolean handRoomOwnership(String roomId, String ownerMatrixUserId, String successorId) {
+    var state = readRoomState(roomId);
+    var token = loginAsUserAccessToken(ownerMatrixUserId);
+    if (state.isEmpty() || token == null) {
+      return false;
+    }
+    // A room version 12 creator is not listed in the power levels and writes them as they are.
+    var raised =
+        MatrixRoomClient.unlimitedCreators(state.get()).contains(ownerMatrixUserId)
+            ? matrixRoomClient.raiseUserPowerLevelAsCreator(
+                roomId, successorId, ROOM_OWNER_POWER_LEVEL, token)
+            : matrixRoomClient.raiseUserPowerLevel(
+                roomId, successorId, ownerMatrixUserId, ROOM_OWNER_POWER_LEVEL, token);
+    // An accepted request is no proof: read it back.
+    return raised != MatrixRoomClient.PowerRaise.FAILED
+        && memberPowerLevel(roomId, successorId)
+            .filter(level -> level >= ROOM_OWNER_POWER_LEVEL)
+            .isPresent();
+  }
+
   /** The technical admin, joined to the room, or null when they could not be brought in. */
   private String joinAdmin(String roomId, String memberToken) {
     String adminToken = getAdminToken();

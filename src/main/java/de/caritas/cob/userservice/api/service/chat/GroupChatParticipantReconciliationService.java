@@ -194,15 +194,16 @@ public class GroupChatParticipantReconciliationService {
             participant,
             side -> leaveSupervision(group, participant, side, verifiedSideExits));
     // Resolve existing participants including those from another tenant or since soft-deleted.
-    var memberId =
+    var account =
         TenantContext.supplyAcrossTenants(
                 () -> consultantRepository.findById(participant.getConsultantId()))
-            .map(Consultant::getMatrixUserId)
             .orElse(null);
+    var memberId = account == null ? null : account.getMatrixUserId();
     // Deselecting a co-moderator is a demotion. It does not finish while Matrix still
     // holds their moderator level.
     moderatorPower.reconcileOrFail(series, memberId, null);
     if (!isBlank(memberId)) {
+      revocation.keepRoomOwnedBeforeLeave(series, account);
       var roomId = membershipService.resolveMatrixRoomId(series);
       if (isBlank(roomId)) {
         throw removalUnconfirmed();
