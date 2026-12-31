@@ -8,7 +8,6 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
-import de.caritas.cob.userservice.api.helper.AuthenticatedUser;
 import de.caritas.cob.userservice.api.port.out.ConfigurationChangeRepository;
 import de.caritas.cob.userservice.api.port.out.DeletionSettingRepository;
 import de.caritas.cob.userservice.api.service.deletionsettings.DeletionSettingsService;
@@ -73,8 +72,6 @@ class DeletionSettingsControllerIT {
   private de.caritas.cob.userservice.api.workflow.accountinactivity.AccountInactivityService
       lifecycle;
 
-  @MockitoBean private AuthenticatedUser authenticatedUser;
-
   @Autowired private MockMvc mvc;
   @Autowired private DeletionSettingRepository settingRepository;
   @Autowired private ConfigurationChangeRepository changeRepository;
@@ -85,7 +82,6 @@ class DeletionSettingsControllerIT {
     when(lifecycle.admit(
             org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.any()))
         .thenReturn(true);
-    when(authenticatedUser.getUserId()).thenReturn("platform-admin");
   }
 
   @AfterEach
@@ -94,7 +90,11 @@ class DeletionSettingsControllerIT {
     settingRepository.deleteAll();
   }
 
-  /** The realm roles and the authorities the real converter derives from them. */
+  /**
+   * The realm roles and the authorities the real converter derives from them. The caller is the
+   * real {@code AuthenticatedUser} built from this token, so who counts as platform admin is tested
+   * too.
+   */
   private static RequestPostProcessor roles(long tenantId, String... roles) {
     var authorities =
         java.util.Arrays.stream(roles)
@@ -122,6 +122,7 @@ class DeletionSettingsControllerIT {
         .jwt(
             token ->
                 token
+                    .subject("platform-admin")
                     .claim("realm_access", Map.of("roles", List.of(roles)))
                     .claim("tenantId", tenantId));
   }
@@ -173,8 +174,6 @@ class DeletionSettingsControllerIT {
 
   @Test
   void aSaveChangesTheValue_setsValidSince_andWritesOneLogRow() throws Exception {
-    when(authenticatedUser.isPlatformAdmin()).thenReturn(true);
-
     mvc.perform(get(SETTINGS).with(platformAdmin()))
         .andExpect(status().isOk())
         .andExpect(
@@ -234,7 +233,6 @@ class DeletionSettingsControllerIT {
   /** UserService#1115 and the decision of 22 Dec 2026: seconds, immediately and off. */
   @Test
   void thePlatformAdminSetsTheHandoverRetentionToSecondsImmediatelyOrOff() throws Exception {
-    when(authenticatedUser.isPlatformAdmin()).thenReturn(true);
     var handover = "$.settings[?(@.key=='deletion.caseHandover.retention')]";
     mvc.perform(get(SETTINGS).with(platformAdmin()))
         .andExpect(jsonPath(handover + ".value").value("P365D"))
@@ -256,7 +254,6 @@ class DeletionSettingsControllerIT {
   /** ORISO-Frontend#2974: what happens to the circles of a deleted counsellor. */
   @Test
   void thePlatformAdminChoosesTheRuleForTheCirclesOfADeletedCounsellor() throws Exception {
-    when(authenticatedUser.isPlatformAdmin()).thenReturn(true);
     var key = "deletion.staffAccount.circles";
     var circles = "$.settings[?(@.key=='" + key + "')]";
     mvc.perform(get(SETTINGS).with(platformAdmin()))
@@ -274,7 +271,6 @@ class DeletionSettingsControllerIT {
   /** ORISO-Frontend#2974: the delete-account dialog names the window the deletion then uses. */
   @Test
   void thePlatformAdminSetsTheWindowAfterAnAccountDeletion() throws Exception {
-    when(authenticatedUser.isPlatformAdmin()).thenReturn(true);
     var key = "deletion.adviceSeekerAccount.readWindow";
     var account = "$.settings[?(@.key=='" + key + "')]";
     mvc.perform(get(SETTINGS).with(platformAdmin()))
@@ -300,7 +296,6 @@ class DeletionSettingsControllerIT {
 
   @Test
   void aSaveBasedOnAnOlderValueIsRejectedWithConflict_andChangesNothing() throws Exception {
-    when(authenticatedUser.isPlatformAdmin()).thenReturn(true);
     mvc.perform(putJson(change(MAIL_WINDOW, "P10D", null)).with(platformAdmin()))
         .andExpect(status().isOk());
 
@@ -341,8 +336,6 @@ class DeletionSettingsControllerIT {
 
   @Test
   void invalidValuesAreRejected_andLeaveNoLogRow() throws Exception {
-    when(authenticatedUser.isPlatformAdmin()).thenReturn(true);
-
     mvc.perform(putJson(change(MAIL_WINDOW, "P31D", null)).with(platformAdmin()))
         .andExpect(status().isBadRequest());
     mvc.perform(putJson(change("deletion.unknown", "P1D", null)).with(platformAdmin()))

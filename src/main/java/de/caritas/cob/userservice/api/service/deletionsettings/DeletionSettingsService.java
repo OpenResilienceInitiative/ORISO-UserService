@@ -198,6 +198,23 @@ public class DeletionSettingsService {
   }
 
   /**
+   * The value with its history from the configuration log, for a job that must keep the value that
+   * applied when a period started (D2).
+   */
+  @Transactional(readOnly = true)
+  public SettingTimeline timelineOf(DeletionSettingKey key) {
+    var past =
+        changeRepository.findBySettingKeyOrderByChangedAtAscIdAsc(key.getKey()).stream()
+            .map(
+                change ->
+                    new SettingTimeline.Until(
+                        change.getChangedAt(),
+                        periodOrDefault(key, change.getOldValue()).duration()))
+            .toList();
+    return new SettingTimeline(past, effectivePeriod(key).duration());
+  }
+
+  /**
    * What happens to the circles of a counsellor whose account is deleted (ORISO-Frontend#2974). A
    * broken row falls back to the proposed takeover, which never deletes a circle unasked.
    */
@@ -208,6 +225,10 @@ public class DeletionSettingsService {
 
   private DeletionPeriod effectivePeriod(DeletionSettingKey key) {
     return DeletionPeriod.parse(effective(key)).orElseThrow();
+  }
+
+  private static DeletionPeriod periodOrDefault(DeletionSettingKey key, String stored) {
+    return DeletionPeriod.parse(validOrDefault(key, stored)).orElseThrow();
   }
 
   private String effective(DeletionSettingKey key) {

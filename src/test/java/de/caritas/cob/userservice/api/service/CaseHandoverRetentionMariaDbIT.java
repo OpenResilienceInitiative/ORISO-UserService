@@ -232,6 +232,26 @@ class CaseHandoverRetentionMariaDbIT {
     assertThat(retention.purgeExpired()).as("rerun").isZero();
   }
 
+  /**
+   * Nothing but granted takeovers in these cases, so only that status makes the job look at them.
+   */
+  @Test
+  void findsACaseThroughAGrantedTakeoverAlone_andKeepsAReclaimableOne() {
+    Long finished =
+        row(
+            session(7L, OWNER),
+            COLLEAGUE,
+            Status.GRANTED,
+            AccessType.TAKEOVER,
+            "PLANNED_ABSENCE",
+            OLD);
+    Long reclaimable =
+        row(session(7L, OWNER), OWNER, Status.GRANTED, AccessType.TAKEOVER, "PLANNED_ABSENCE", OLD);
+
+    assertThat(retention.purgeExpired()).isEqualTo(1);
+    assertThat(existing(finished, reclaimable)).containsExactly(reclaimable);
+  }
+
   @Test
   void switchedOffItDeletesNothing() {
     Long tenantSeven = session(7L, OWNER);
