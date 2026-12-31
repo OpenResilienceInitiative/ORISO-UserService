@@ -51,6 +51,18 @@ class LiveChatAccountClaimServiceTest {
     verify(users, never()).save(user);
   }
 
+  /** A counsellor deletes the guest's last live chat by hand; the group chat keeps the login. */
+  @Test
+  void directDeactivationKeepsTheLoginOfAGuestInAGroupChat() {
+    guest();
+    when(records.findForUpdate("guest")).thenReturn(Optional.empty());
+    when(users.takesPartInGroupChat("guest")).thenReturn(true);
+
+    assertThat(claims.claimIdentityDeactivation("guest")).isFalse();
+
+    verify(records, never()).save(org.mockito.ArgumentMatchers.any());
+  }
+
   @Test
   void directDeactivationRefusesPromotedAccountEvenAfterItsLiveChatIsGone() {
     var user = guest();

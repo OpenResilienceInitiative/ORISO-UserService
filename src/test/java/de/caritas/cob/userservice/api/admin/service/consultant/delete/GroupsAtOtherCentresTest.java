@@ -223,6 +223,29 @@ class GroupsAtOtherCentresTest {
     assertThat(errors).hasSize(1);
   }
 
+  /** Admitted when the candidates were chosen, no longer when the chat is locked. */
+  @Test
+  void aCounsellorWhoLostAccessBeforeTheLockDoesNotGetTheGroup() {
+    atCentre(colleague);
+    member(colleague, ParticipantRole.PARTICIPANT);
+    var removed = new java.util.concurrent.atomic.AtomicBoolean();
+    var row = rosters.findBySeriesIdAndConsultantId(CHAT, "colleague");
+    when(rosters.findBySeriesIdAndConsultantId(CHAT, "colleague"))
+        .thenAnswer(call -> removed.get() ? Optional.empty() : row);
+    when(rows.lockActiveConsultant("colleague"))
+        .thenAnswer(
+            call -> {
+              removed.set(true);
+              return colleague;
+            });
+
+    assertThat(handOver()).containsExactly(chat);
+
+    verify(rows).lockActiveConsultant("colleague");
+    verify(takeover, never()).takeOver(anyLong(), any(), anyString());
+    assertThat(errors).hasSize(1);
+  }
+
   @Test
   void aPrivateChatGoesOnlyToOneOfItsMembers() {
     chat.setConversationType(ConversationType.INTERNAL_GROUP);

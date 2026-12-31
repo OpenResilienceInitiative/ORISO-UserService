@@ -442,10 +442,14 @@ public class LiveChatAccountClaimService {
     }
   }
 
-  /** Serialize direct identity deactivation with promotion, including after the last Live Chat. */
+  /**
+   * Serialize direct identity deactivation with promotion, including after the last Live Chat.
+   * Refused while the person takes part in a group chat: the login stays for it
+   * (ORISO-Frontend#3066).
+   */
   @Transactional(propagation = Propagation.REQUIRES_NEW)
   public boolean claimIdentityDeactivation(String userId) {
-    return claimIdentityDeactivation(userId, user -> false);
+    return claimIdentityDeactivation(userId, user -> guestAccounts.keepsForGroupChat(userId));
   }
 
   /**

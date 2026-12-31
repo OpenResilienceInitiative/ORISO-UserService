@@ -54,6 +54,15 @@ public class DeleteMatrixConsultantActionTest {
 
   @Mock private de.caritas.cob.userservice.api.port.out.UserRepository userRepository;
 
+  @Mock private de.caritas.cob.userservice.api.port.out.ChatRepository chatRepository;
+
+  @Mock
+  private de.caritas.cob.userservice.api.port.out.GroupChatParticipantRepository
+      participantRepository;
+
+  @Mock
+  private de.caritas.cob.userservice.api.service.matrixgroup.ChatMatrixRoomHistory roomHistory;
+
   @BeforeEach
   public void setup() {
     lenient()
@@ -109,6 +118,55 @@ public class DeleteMatrixConsultantActionTest {
     verify(matrixSynapseService, never()).purgeRoom(MATRIX_ROOM_ID);
   }
 
+  /** The next date's room is already prepared: it is as much the group's as the current one. */
+  @Test
+  public void execute_Should_alsoSecureThePreparedNextRoomOfAKeptGroupChat() {
+    var chat = groupChat(CONSULTANT_ID, MATRIX_ROOM_ID);
+    when(chatRepository.findAllById(java.util.Set.of(7L))).thenReturn(List.of(chat));
+    when(roomHistory.preparedNextRoom(chat)).thenReturn(Optional.of("!next:matrix.example"));
+    when(matrixSynapseService.keepRoomOwnedWithout(anyString(), eq(MATRIX_USER_ID)))
+        .thenReturn(true);
+    when(matrixSynapseService.deactivateUser(MATRIX_USER_ID)).thenReturn(true);
+    var workflowDTO = keptRoomWorkflow();
+    workflowDTO.getKeptChatIds().add(7L);
+
+    deleteMatrixConsultantAction.execute(workflowDTO);
+
+    verify(matrixSynapseService).keepRoomOwnedWithout(MATRIX_ROOM_ID, MATRIX_USER_ID);
+    verify(matrixSynapseService).keepRoomOwnedWithout("!next:matrix.example", MATRIX_USER_ID);
+  }
+
+  /**
+   * After a transfer of primary ownership the creator still holds the session next to the chat.
+   * Deleting the creator must not purge the room of a group somebody else owns.
+   */
+  @Test
+  public void execute_Should_keepAndSecureTheRoomOfAGroupSomebodyElseOwnsByNow() {
+    Session session = new Session();
+    session.setMatrixRoomId(MATRIX_ROOM_ID);
+    when(sessionRepository.findByConsultantId(eq(CONSULTANT_ID), any(Pageable.class)))
+        .thenReturn(new PageImpl<>(List.of(session)));
+    when(chatRepository.findByMatrixRoomIdIn(java.util.Set.of(MATRIX_ROOM_ID)))
+        .thenReturn(List.of(groupChat("new-owner", MATRIX_ROOM_ID)));
+    givenKeptRoomWithPowerHandedOver(true);
+    when(matrixSynapseService.deactivateUser(MATRIX_USER_ID)).thenReturn(true);
+
+    deleteMatrixConsultantAction.execute(
+        new ConsultantDeletionWorkflowDTO(consultantWithMatrixUserId(), new ArrayList<>()));
+
+    verify(matrixSynapseService, never()).purgeRoom(anyString());
+    verify(matrixSynapseService).keepRoomOwnedWithout(MATRIX_ROOM_ID, MATRIX_USER_ID);
+  }
+
+  private de.caritas.cob.userservice.api.model.Chat groupChat(String ownerId, String roomId) {
+    var owner = new Consultant();
+    owner.setId(ownerId);
+    var chat = new de.caritas.cob.userservice.api.model.Chat();
+    chat.setChatOwner(owner);
+    chat.setMatrixRoomId(roomId);
+    return chat;
+  }
+
   /** The kept room must not lose its only holder of the owner's level with the account. */
   @Test
   public void execute_Should_giveTheAdminTheRoomPowerOfAKeptRoomBeforeDeactivating() {
@@ -119,9 +177,7 @@ public class DeleteMatrixConsultantActionTest {
     deleteMatrixConsultantAction.execute(workflowDTO);
 
     var order = inOrder(matrixSynapseService);
-    order
-        .verify(matrixSynapseService)
-        .ensureAdminHoldsRoomPower(MATRIX_ROOM_ID, MATRIX_USER_ID, "token");
+    order.verify(matrixSynapseService).keepRoomOwnedWithout(MATRIX_ROOM_ID, MATRIX_USER_ID);
     order.verify(matrixSynapseService).deactivateUser(MATRIX_USER_ID);
     assertThat(workflowDTO.getDeletionWorkflowErrors(), hasSize(0));
   }
@@ -138,17 +194,6 @@ public class DeleteMatrixConsultantActionTest {
     assertThat(workflowDTO.getDeletionWorkflowErrors().get(0).getIdentifier(), is(MATRIX_USER_ID));
   }
 
-  @Test
-  public void execute_Should_deactivate_When_theAccountAlreadyLeftTheKeptRoom() {
-    when(matrixSynapseService.getRoomMembers(MATRIX_ROOM_ID))
-        .thenReturn(Optional.of(List.of("@somebody:matrix.example")));
-    when(matrixSynapseService.deactivateUser(MATRIX_USER_ID)).thenReturn(true);
-
-    deleteMatrixConsultantAction.execute(keptRoomWorkflow());
-
-    verify(matrixSynapseService).deactivateUser(MATRIX_USER_ID);
-  }
-
   private ConsultantDeletionWorkflowDTO keptRoomWorkflow() {
     var workflowDTO =
         new ConsultantDeletionWorkflowDTO(consultantWithMatrixUserId(), new ArrayList<>());
@@ -157,10 +202,7 @@ public class DeleteMatrixConsultantActionTest {
   }
 
   private void givenKeptRoomWithPowerHandedOver(boolean handedOver) {
-    when(matrixSynapseService.getRoomMembers(MATRIX_ROOM_ID))
-        .thenReturn(Optional.of(List.of(MATRIX_USER_ID)));
-    when(matrixSynapseService.loginAsUserAccessToken(MATRIX_USER_ID)).thenReturn("token");
-    when(matrixSynapseService.ensureAdminHoldsRoomPower(MATRIX_ROOM_ID, MATRIX_USER_ID, "token"))
+    when(matrixSynapseService.keepRoomOwnedWithout(MATRIX_ROOM_ID, MATRIX_USER_ID))
         .thenReturn(handedOver);
   }
 

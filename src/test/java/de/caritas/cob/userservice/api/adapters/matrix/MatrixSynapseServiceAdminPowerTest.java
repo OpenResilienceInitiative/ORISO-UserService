@@ -136,4 +136,41 @@ class MatrixSynapseServiceAdminPowerTest {
   private String tokenOf(String mxid) {
     return gateway.loginAsUserAccessToken(mxid);
   }
+
+  /** After a transfer the owner holds 50 and only the creator 100 (ORISO-Frontend#3066). */
+  @Test
+  void aKeptRoomGetsTheAdminWhenTheCreatorWithoutOwnershipIsTheOnlyOneAt100() {
+    String room = homeserver.createRoom(COUNSELLOR);
+    homeserver.member(room, OWNER, 50);
+
+    assertThat(gateway.keepRoomOwnedWithout(room, COUNSELLOR)).isTrue();
+
+    assertThat(homeserver.powerOf(room, ADMIN)).isEqualTo(100);
+    assertThat(homeserver.isMember(room, ADMIN)).isTrue();
+  }
+
+  @Test
+  void theOwnerAt50LeavingNeedsNothingWhileTheCreatorStays() {
+    String room = homeserver.createRoom(OWNER);
+    homeserver.member(room, COUNSELLOR, 50);
+
+    assertThat(gateway.keepRoomOwnedWithout(room, COUNSELLOR)).isTrue();
+
+    assertThat(homeserver.members(room)).doesNotContain(ADMIN);
+  }
+
+  @Test
+  void aKeptRoomWithAnotherMemberAt100IsLeftAlone() {
+    String room = homeserver.createRoom(COUNSELLOR);
+    homeserver.member(room, OWNER, 100);
+
+    assertThat(gateway.keepRoomOwnedWithout(room, COUNSELLOR)).isTrue();
+
+    assertThat(homeserver.members(room)).doesNotContain(ADMIN);
+  }
+
+  @Test
+  void aKeptRoomSynapseNoLongerHasDoesNotHoldTheAccountBack() {
+    assertThat(gateway.keepRoomOwnedWithout("!gone:matrix.example", COUNSELLOR)).isTrue();
+  }
 }

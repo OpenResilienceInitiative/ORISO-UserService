@@ -33,4 +33,9 @@ public class GuestAccountRetention {
   public boolean keepsAccount(String userId) {
     return users.takesPartInGroupChat(userId);
   }
+
+  /** A group chat keeps the login even when the last live chat is deleted by hand. */
+  public boolean keepsForGroupChat(String userId) {
+    return users.takesPartInGroupChat(userId);
+  }
 }

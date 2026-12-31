@@ -1057,6 +1057,25 @@ public class MatrixRoomClient {
     }
   }
 
+  /**
+   * As {@link #raiseUserPowerLevel} with the token of a room version 12 creator, who holds
+   * unlimited power without being listed in {@code users}. Never throws.
+   */
+  public PowerRaise raiseUserPowerLevelAsCreator(
+      String roomId, String userId, int power, String creatorToken) {
+    try {
+      var current = readPowerLevels(roomId, creatorToken);
+      if (userPower(current, userId) >= power) {
+        return PowerRaise.ALREADY_HELD;
+      }
+      writePowerLevels(roomId, userId, power, creatorToken, current);
+      return PowerRaise.RAISED;
+    } catch (Exception failure) {
+      log.warn("Could not raise a Matrix power level ({})", failure.getClass().getSimpleName());
+      return PowerRaise.FAILED;
+    }
+  }
+
   /** What {@link #syncModeratorPower} found and did. */
   public enum ModeratorPowerSync {
     /** Every listed user already held the right level; nothing was written. */

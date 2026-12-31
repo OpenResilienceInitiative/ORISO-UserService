@@ -2377,28 +2377,80 @@ public class MatrixSynapseService implements MatrixUserClient, MatrixRoomMembers
       // supervision side room, say) and a refused invite cannot keep them in it.
       return true;
     }
+    var adminMatrixId = joinAdmin(roomId, memberToken);
+    if (adminMatrixId == null) {
+      return false;
+    }
+    return matrixRoomClient.raiseUserPowerLevel(
+            roomId, adminMatrixId, memberMatrixUserId, ROOM_OWNER_POWER_LEVEL, memberToken)
+        != MatrixRoomClient.PowerRaise.FAILED;
+  }
+
+  /**
+   * For a room that stays when an account is deactivated: when that account is the only joined
+   * member at the owner's level, the technical admin gets the level first. Who owns the chat in the
+   * database does not matter here: after a transfer of primary ownership the room creator still
+   * holds 100 and the owner only the moderator level.
+   *
+   * @return true when the account can go: somebody else holds the level, the account holds nothing
+   *     others would lose, or Synapse confirms the room is gone
+   */
+  public boolean keepRoomOwnedWithout(String roomId, String leavingMatrixUserId) {
+    var state = readRoomState(roomId);
+    if (state.isEmpty()) {
+      return isRoomConfirmedGone(roomId);
+    }
+    java.util.Set<String> creators;
+    java.util.List<String> owners;
+    try {
+      creators = MatrixRoomClient.unlimitedCreators(state.get());
+      owners = joinedRoomOwners(state.get(), powerLevelsOf(state.get()), creators);
+    } catch (RuntimeException unreadableState) {
+      log.warn(
+          "The power levels of room {} could not be read ({})",
+          roomId,
+          unreadableState.getClass().getSimpleName());
+      return false;
+    }
+    if (!owners.contains(leavingMatrixUserId) || owners.size() > 1) {
+      return true;
+    }
+    var token = loginAsUserAccessToken(leavingMatrixUserId);
+    if (token == null) {
+      return false;
+    }
+    if (!creators.contains(leavingMatrixUserId)) {
+      return ensureAdminHoldsRoomPower(roomId, leavingMatrixUserId, token);
+    }
+    // A room version 12 creator is not listed in the power levels and writes them as they are.
+    var adminMatrixId = joinAdmin(roomId, token);
+    return adminMatrixId != null
+        && matrixRoomClient.raiseUserPowerLevelAsCreator(
+                roomId, adminMatrixId, ROOM_OWNER_POWER_LEVEL, token)
+            != MatrixRoomClient.PowerRaise.FAILED;
+  }
+
+  /** The technical admin, joined to the room, or null when they could not be brought in. */
+  private String joinAdmin(String roomId, String memberToken) {
     String adminToken = getAdminToken();
     if (adminToken == null) {
       log.warn("Could not get the Matrix admin token to hand room power to the technical admin");
-      return false;
+      return null;
     }
     String adminMatrixId =
         "@" + matrixConfig.getAdminUsername() + ":" + matrixConfig.getServerName();
-
     var members = getRoomMembers(roomId);
     if (members.isEmpty()) {
-      return false;
+      return null;
     }
     if (!members.get().contains(adminMatrixId)) {
       // The invite may fail because the admin is invited already; the join decides.
       matrixRoomClient.inviteUserQuietly(roomId, adminMatrixId, memberToken);
       if (!matrixRoomClient.joinRoom(roomId, adminToken)) {
-        return false;
+        return null;
       }
     }
-    return matrixRoomClient.raiseUserPowerLevel(
-            roomId, adminMatrixId, memberMatrixUserId, ROOM_OWNER_POWER_LEVEL, memberToken)
-        != MatrixRoomClient.PowerRaise.FAILED;
+    return adminMatrixId;
   }
 
   /**
