@@ -369,7 +369,7 @@ class StaffAccountDeletionMariaDbIT {
             mock(GroupModeratorPowerService.class),
             mock(CallIdentityErasure.class),
             mock(TeamDiscussionRoomCleanupService.class),
-            new TechnicalSessionHome(sessions, users, participants));
+            new TechnicalSessionHome(sessions, users, participants, chatRooms));
 
     transactions.executeWithoutResult(
         ignored -> {
@@ -523,7 +523,7 @@ class StaffAccountDeletionMariaDbIT {
                   mock(GroupChatMatrixCleanupService.class),
                   entityManager,
                   mock(GroupModeratorPowerService.class),
-                  new TechnicalSessionHome(sessions, users, participants));
+                  new TechnicalSessionHome(sessions, users, participants, chatRooms));
 
           transactions.executeWithoutResult(
               ignored -> roles.transferPrimaryOwnership(chatId, A, C));
@@ -549,7 +549,7 @@ class StaffAccountDeletionMariaDbIT {
                   mock(GroupModeratorPowerService.class),
                   mock(CallIdentityErasure.class),
                   mock(TeamDiscussionRoomCleanupService.class),
-                  new TechnicalSessionHome(sessions, users, participants));
+                  new TechnicalSessionHome(sessions, users, participants, chatRooms));
 
           transactions.executeWithoutResult(
               ignored -> revocation.revokeAllAccessOf(consultants.findById(A).orElseThrow()));
@@ -579,7 +579,7 @@ class StaffAccountDeletionMariaDbIT {
                   consultants,
                   chats,
                   chatRooms,
-                  new TechnicalSessionHome(sessions, users, participants));
+                  new TechnicalSessionHome(sessions, users, participants, chatRooms));
           var technicalUser =
               users.findByUserIdAndDeleteDateIsNull("group-chat-system-" + TENANT).orElseThrow();
 
@@ -587,6 +587,32 @@ class StaffAccountDeletionMariaDbIT {
 
           verify(matrix, never()).purgeRoom(anyString());
           assertMovedToTheOtherTraeger(technicalId);
+        });
+  }
+
+  /** A participation's chatId can name another chat's technical session (appointment rooms). */
+  @Test
+  void anotherChatsTechnicalSessionWithTheParticipationsNumberDoesNotMove() {
+    onTeamChatOfOwnerAndColleagueElsewhere(
+        (chatId, technicalId) -> {
+          jdbc.update(
+              "UPDATE session SET matrix_room_id = :room WHERE id = :id",
+              Map.of("room", "!other-chat-2974:test", "id", technicalId));
+          var home = new TechnicalSessionHome(sessions, users, participants, chatRooms);
+
+          transactions.executeWithoutResult(
+              ignored -> {
+                var chat = chats.findById(chatId).orElseThrow();
+                chat.setChatOwner(consultants.findById(C).orElseThrow());
+                home.followOwner(chat);
+              });
+
+          assertThat(
+                  jdbc.queryForMap(
+                      "SELECT tenant_id, user_id FROM session WHERE id = :id",
+                      Map.of("id", technicalId)))
+              .containsEntry("tenant_id", TENANT)
+              .containsEntry("user_id", "group-chat-system-" + TENANT);
         });
   }
 
