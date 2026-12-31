@@ -143,11 +143,7 @@ class DeleteMatrixDeletionWorkflowTest {
             org.mockito.Mockito.mock(de.caritas.cob.userservice.api.service.ChatService.class),
             org.mockito.Mockito.mock(
                 de.caritas.cob.userservice.api.service.matrixgroup.GroupMatrixLifecycleCleanup
-                    .class),
-            org.mockito.Mockito.mock(
-                de.caritas.cob.userservice.api.admin.service.consultant.delete.GroupsAtOtherCentres
-                    .class,
-                call -> call.getArgument(0)))
+                    .class))
         .execute(workflowDTO);
 
     verify(matrixSynapseService, times(1)).purgeRoom(GROUP_CHAT_ROOM_ID);

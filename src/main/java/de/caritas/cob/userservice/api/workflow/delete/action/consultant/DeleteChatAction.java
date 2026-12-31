@@ -6,7 +6,6 @@ import static org.apache.commons.collections4.CollectionUtils.isNotEmpty;
 
 import de.caritas.cob.userservice.api.actions.ActionCommand;
 import de.caritas.cob.userservice.api.adapters.matrix.MatrixSynapseService;
-import de.caritas.cob.userservice.api.admin.service.consultant.delete.GroupsAtOtherCentres;
 import de.caritas.cob.userservice.api.model.Chat;
 import de.caritas.cob.userservice.api.model.Consultant;
 import de.caritas.cob.userservice.api.port.out.ChatMatrixRoomRepository;
@@ -41,24 +40,20 @@ public class DeleteChatAction implements ActionCommand<ConsultantDeletionWorkflo
           .GroupMatrixLifecycleCleanup
       participationHistory;
 
-  private final @NonNull GroupsAtOtherCentres groupsAtOtherCentres;
-
   /**
    * Purges the Matrix rooms of all chats and deletes the chats in the database. Only the chat's
    * rows know its rooms: a chat with a room that cannot be purged stays, keeps the account row with
-   * it, and the next run tries again (ORISO-Frontend#2974). Chats at a centre of another Träger are
-   * handed over or kept first, see {@link GroupsAtOtherCentres}.
+   * it, and the next run tries again (ORISO-Frontend#2974). Chats that {@link
+   * HandOverGroupsAtOtherCentresAction} kept are left alone.
    *
    * @param actionTarget the {@link ConsultantDeletionWorkflowDTO} containing the {@link Consultant}
    */
   @Override
   public void execute(ConsultantDeletionWorkflowDTO actionTarget) {
     var chatsByChatOwner =
-        groupsAtOtherCentres.handOverOrKeep(
-            this.chatRepository.findByChatOwner(actionTarget.getConsultant()),
-            actionTarget.getConsultant(),
-            actionTarget.getRunStillOwned(),
-            actionTarget.getDeletionWorkflowErrors());
+        this.chatRepository.findByChatOwner(actionTarget.getConsultant()).stream()
+            .filter(chat -> !actionTarget.getKeptChatIds().contains(chat.getId()))
+            .toList();
 
     try {
       for (var chat : chatsByChatOwner) participationHistory.deleteSeries(chat);

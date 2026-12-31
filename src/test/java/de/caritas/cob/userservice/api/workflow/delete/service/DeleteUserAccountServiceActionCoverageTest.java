@@ -38,6 +38,7 @@ import de.caritas.cob.userservice.api.workflow.delete.action.consultant.DeleteDa
 import de.caritas.cob.userservice.api.workflow.delete.action.consultant.DeleteKeycloakConsultantAction;
 import de.caritas.cob.userservice.api.workflow.delete.action.consultant.DeleteMatrixConsultantAction;
 import de.caritas.cob.userservice.api.workflow.delete.action.consultant.DetachCaseHandoverRequestsFromConsultantAction;
+import de.caritas.cob.userservice.api.workflow.delete.action.consultant.HandOverGroupsAtOtherCentresAction;
 import de.caritas.cob.userservice.api.workflow.delete.action.consultant.LeaveSupervisionRoomsAction;
 import de.caritas.cob.userservice.api.workflow.delete.action.consultant.PublishConsultantDeletedEventAction;
 import de.caritas.cob.userservice.api.workflow.delete.model.AskerDeletionWorkflowDTO;
@@ -84,6 +85,7 @@ class DeleteUserAccountServiceActionCoverageTest {
   private static final List<Class<?>> EXPECTED_CONSULTANT_CHAIN =
       List.of(
           DeleteKeycloakConsultantAction.class,
+          HandOverGroupsAtOtherCentresAction.class,
           DeleteMatrixConsultantAction.class,
           DeleteDatabaseConsultantAgencyAction.class,
           DeleteChatAction.class,

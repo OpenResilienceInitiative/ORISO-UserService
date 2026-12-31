@@ -132,7 +132,7 @@ class GroupsAtOtherCentresTest {
   void itIsKeptAndReported_When_nobodyOfTheCentreCanTakeItOver() {
     atCentre(consultant("ownTraeger", 1L));
 
-    assertThat(handOver()).isEmpty();
+    assertThat(handOver()).containsExactly(chat);
 
     verify(takeover, never()).takeOver(anyLong(), any(), anyString());
     assertThat(errors).extracting("identifier").containsExactly("3");
@@ -144,7 +144,7 @@ class GroupsAtOtherCentresTest {
     when(takeover.takeOver(CHAT, leaving, "colleague"))
         .thenThrow(new IllegalStateException("Synapse down"));
 
-    assertThat(handOver()).isEmpty();
+    assertThat(handOver()).containsExactly(chat);
 
     assertThat(errors).hasSize(1);
   }
@@ -153,7 +153,7 @@ class GroupsAtOtherCentresTest {
   void itIsKeptAndReported_When_theCentreIsNotKnown() {
     when(centreTenants.of(any())).thenReturn(Map.of(CENTRE, CentreTenants.UNKNOWN));
 
-    assertThat(handOver()).isEmpty();
+    assertThat(handOver()).containsExactly(chat);
 
     assertThat(errors).hasSize(1);
   }
@@ -162,7 +162,7 @@ class GroupsAtOtherCentresTest {
   void itIsKeptAndReported_When_theCentresCannotBeLookedUp() {
     when(centreTenants.of(any())).thenThrow(new IllegalStateException("down"));
 
-    assertThat(handOver()).isEmpty();
+    assertThat(handOver()).containsExactly(chat);
 
     assertThat(errors).hasSize(1);
   }
@@ -171,7 +171,7 @@ class GroupsAtOtherCentresTest {
   void deleteWithAccountKeepsTodaysBehaviour() {
     when(settings.circleRuleForStaffDeletion()).thenReturn(StaffCircleRule.ALWAYS_DELETE);
 
-    assertThat(handOver()).containsExactly(chat);
+    assertThat(handOver()).isEmpty();
 
     assertThat(errors).isEmpty();
   }
@@ -180,7 +180,7 @@ class GroupsAtOtherCentresTest {
   void aGroupOfTheOwnTraegerGoesWithTheAccount() {
     when(centreTenants.of(any())).thenReturn(Map.of(CENTRE, 1L));
 
-    assertThat(handOver()).containsExactly(chat);
+    assertThat(handOver()).isEmpty();
 
     assertThat(errors).isEmpty();
   }

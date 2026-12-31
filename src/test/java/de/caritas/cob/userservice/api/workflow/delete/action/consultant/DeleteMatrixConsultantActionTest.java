@@ -91,6 +91,25 @@ public class DeleteMatrixConsultantActionTest {
     assertThat(workflowDTO.getDeletionWorkflowErrors(), hasSize(0));
   }
 
+  /** ORISO-Frontend#3066: a group chat nobody could take over keeps its room. */
+  @Test
+  public void execute_Should_notPurgeTheRoomOfAKeptGroupChat() {
+    Consultant consultant = consultantWithMatrixUserId();
+    Session session = new Session();
+    session.setMatrixRoomId(MATRIX_ROOM_ID);
+    when(sessionRepository.findByConsultantId(eq(CONSULTANT_ID), any(Pageable.class)))
+        .thenReturn(new PageImpl<>(List.of(session)));
+    when(matrixSynapseService.deactivateUser(MATRIX_USER_ID)).thenReturn(true);
+    ConsultantDeletionWorkflowDTO workflowDTO =
+        new ConsultantDeletionWorkflowDTO(consultant, new ArrayList<>());
+    workflowDTO.getKeptRoomIds().add(MATRIX_ROOM_ID);
+
+    deleteMatrixConsultantAction.execute(workflowDTO);
+
+    org.mockito.Mockito.verify(matrixSynapseService, org.mockito.Mockito.never())
+        .purgeRoom(MATRIX_ROOM_ID);
+  }
+
   @Test
   public void execute_Should_appendDeletionWorkflowError_When_purgeRoomReturnsFalse() {
     Consultant consultant = consultantWithMatrixUserId();

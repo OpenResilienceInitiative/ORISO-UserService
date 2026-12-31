@@ -103,9 +103,12 @@ public class GroupsAtOtherCentres {
   }
 
   /**
-   * Hands over or keeps the chats at other centres, just before the owner's account is deleted.
+   * Hands the chats at other centres over. Runs before the owner's Matrix account goes: that step
+   * purges the rooms of the sessions still held by the owner, the technical session of a group chat
+   * among them.
    *
-   * @return the chats that go with the account
+   * @return the chats that stay with the owner because nobody could take them over; neither their
+   *     rooms nor their rows may be deleted
    */
   public List<Chat> handOverOrKeep(
       List<Chat> owned,
@@ -114,10 +117,9 @@ public class GroupsAtOtherCentres {
       List<DeletionWorkflowError> errors) {
     if (owned.stream().noneMatch(GroupsAtOtherCentres::isHandedOverKind)
         || !takeoverApplies(leaving)) {
-      return owned;
+      return List.of();
     }
     var candidates = owned.stream().filter(GroupsAtOtherCentres::isHandedOverKind).toList();
-    var going = new ArrayList<>(owned);
     Map<Long, List<Long>> centres;
     Map<Long, Long> tenantByCentre;
     try {
@@ -125,11 +127,11 @@ public class GroupsAtOtherCentres {
       tenantByCentre = tenantsOf(centres);
     } catch (RuntimeException failure) {
       // Nothing is known, so none of them is destroyed in this run.
-      going.removeAll(candidates);
       candidates.forEach(
           chat -> errors.add(kept(chat, "Unable to look up the centres of a group chat")));
-      return going;
+      return candidates;
     }
+    var stays = new ArrayList<Chat>();
     for (var chat : candidates) {
       var at = centres.getOrDefault(chat.getId(), List.of());
       if (!isElsewhere(at, tenantByCentre, leaving)) {
@@ -141,15 +143,14 @@ public class GroupsAtOtherCentres {
           && roster.stream().allMatch(row -> leaving.getId().equals(row.getConsultantId()))) {
         continue;
       }
-      going.remove(chat);
       if (!runStillOwned.getAsBoolean()) {
-        continue;
-      }
-      if (!handOver(chat, leaving, eligible(chat, leaving, at, tenantByCentre, roster))) {
+        stays.add(chat);
+      } else if (!handOver(chat, leaving, eligible(chat, leaving, at, tenantByCentre, roster))) {
         errors.add(kept(chat, "Group chat of another Träger could not be handed over; kept"));
+        stays.add(chat);
       }
     }
-    return going;
+    return stays;
   }
 
   private boolean takeoverApplies(Consultant leaving) {

@@ -46,8 +46,9 @@ public class DeleteMatrixConsultantAction extends DeleteMatrixUserAction
   public void execute(ConsultantDeletionWorkflowDTO actionTarget) {
     try {
       Consultant consultant = actionTarget.getConsultant();
-      sessionRepository
-          .findByConsultantId(consultant.getId(), Pageable.unpaged())
+      sessionRepository.findByConsultantId(consultant.getId(), Pageable.unpaged()).stream()
+          // The room of a group chat that is kept, see HandOverGroupsAtOtherCentresAction.
+          .filter(session -> !actionTarget.getKeptRoomIds().contains(session.getMatrixRoomId()))
           .forEach(session -> purgeMatrixRoom(session.getMatrixRoomId()));
       if (usernameAlreadyReleased(consultant)) {
         // An earlier run deactivated this account and released the name. A new counsellor may have

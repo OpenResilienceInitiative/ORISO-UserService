@@ -22,6 +22,7 @@ import de.caritas.cob.userservice.api.admin.service.agency.CentreTenants;
 import de.caritas.cob.userservice.api.admin.service.asker.GroupChatSystemAccounts;
 import de.caritas.cob.userservice.api.admin.service.consultant.delete.StaffCircleService.CircleAction;
 import de.caritas.cob.userservice.api.admin.service.consultant.delete.StaffCircleService.CircleDecision;
+import de.caritas.cob.userservice.api.config.JpaAuditingConfiguration;
 import de.caritas.cob.userservice.api.exception.httpresponses.CustomValidationHttpStatusException;
 import de.caritas.cob.userservice.api.facade.SessionSupervisorFacade;
 import de.caritas.cob.userservice.api.helper.AuthenticatedUser;
@@ -124,6 +125,7 @@ import org.springframework.aop.framework.ProxyFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
 import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
+import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
@@ -143,6 +145,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
 @EnabledIfEnvironmentVariable(named = "LIQUIBASE_IT_DB_URL", matches = ".+")
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
+@Import(JpaAuditingConfiguration.class)
 class StaffAccountDeletionMariaDbIT {
 
   private static final LocalDateTime NOW = LocalDateTime.of(2026, 12, 23, 12, 0);
@@ -448,14 +451,16 @@ class StaffAccountDeletionMariaDbIT {
             new ConsultantPictureStore(consultants, null, null, entityManager, null),
             transactionManager);
     var errors = new ArrayList<DeletionWorkflowError>();
+    // As in the nightly run: the account is marked already.
+    transactions.executeWithoutResult(ignored -> due(A, NOW.minusMinutes(1), null));
 
-    var going =
+    var kept =
         groups.handOverOrKeep(
             chats.findByChatOwnerId(A), consultants.findById(A).orElseThrow(), () -> true, errors);
 
     try {
       assertThat(errors).isEmpty();
-      assertThat(going).isEmpty();
+      assertThat(kept).isEmpty();
       assertThat(ownerOf(circleId)).isEqualTo(C);
       assertThat(deleteAccountRow(A)).isEmpty();
       assertThat(consultants.findById(A)).isEmpty();
@@ -865,12 +870,7 @@ class StaffAccountDeletionMariaDbIT {
         .deleteChatRecords(any());
     var deleteChats =
         new DeleteChatAction(
-            chats,
-            chatRooms,
-            matrix,
-            records,
-            mock(GroupMatrixLifecycleCleanup.class),
-            mock(GroupsAtOtherCentres.class, call -> call.getArgument(0)));
+            chats, chatRooms, matrix, records, mock(GroupMatrixLifecycleCleanup.class));
     when(matrix.purgeRoom(SIDE_ROOM)).thenReturn(false, true);
 
     var firstRun = workflowOf(A);
