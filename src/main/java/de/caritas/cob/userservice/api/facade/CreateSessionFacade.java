@@ -82,13 +82,17 @@ public class CreateSessionFacade {
     if (!OwnAskerFilterParameterResolver.isActingWithFurtherRole(user.getUserId())) {
       return;
     }
-    // A platform admin acts in the technical tenant; their account tells where they registered.
-    var home =
-        TenantContext.isTechnicalOrSuperAdminContext()
-            ? user.getTenantId()
-            : TenantContext.getCurrentTenant();
+    var home = TenantContext.getCurrentTenant();
+    if (home == null) {
+      return; // without tenants there is no other one
+    }
+    if (TenantContext.isTechnicalOrSuperAdminContext()) {
+      // A platform admin acts here; their account tells where they registered. If it does not, no
+      // centre can be shown to be of their own tenant, so none of a known tenant is accepted.
+      home = user.getTenantId();
+    }
     var centre = obtainVerifiedAgency(userDTO, extendedConsultingTypeResponseDTO).getTenantId();
-    if (nonNull(home) && nonNull(centre) && !home.equals(centre)) {
+    if (nonNull(centre) && !centre.equals(home)) {
       throw new ForbiddenException(
           "An account with a further role sends no request to a centre of another tenant");
     }

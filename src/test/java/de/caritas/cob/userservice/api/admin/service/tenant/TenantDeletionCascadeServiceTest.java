@@ -16,6 +16,7 @@ import de.caritas.cob.userservice.api.admin.facade.ConsultantAdminFacade;
 import de.caritas.cob.userservice.api.admin.service.admin.AdminScope;
 import de.caritas.cob.userservice.api.admin.service.admin.delete.DeleteAdminService;
 import de.caritas.cob.userservice.api.admin.service.agency.AgencyAdminService;
+import de.caritas.cob.userservice.api.admin.service.agency.AgencyDeletionIncompleteException;
 import de.caritas.cob.userservice.api.exception.httpresponses.BadRequestException;
 import de.caritas.cob.userservice.api.exception.httpresponses.ForbiddenException;
 import de.caritas.cob.userservice.api.model.Admin;
@@ -188,6 +189,48 @@ class TenantDeletionCascadeServiceTest {
             org.assertj.core.groups.Tuple.tuple(
                 KindEnum.CONSULTANT, "c1", "IllegalStateException"));
     verify(consultantAdminFacade).markConsultantForDeletion("c2", true);
+  }
+
+  /** What the first call left at the centre must not be reported as done. */
+  @Test
+  void cascade_Should_reportTheAgency_When_itsOwnCascadeIsIncomplete() {
+    when(inviteRevocation.revokeForTenant(TENANT_ID)).thenReturn(new Revoked(0, 0));
+    when(agencyAdminService.findActiveAgencyIdsOfTenant(TENANT_ID)).thenReturn(List.of(7L, 8L));
+    doThrow(new AgencyDeletionIncompleteException(7L))
+        .when(agencyAdminService)
+        .markAgencyForDeletion(7L);
+
+    var result = service.cascade(TENANT_ID);
+
+    assertThat(result.getComplete()).isFalse();
+    assertThat(result.getAgencies()).isEqualTo(1L);
+    assertThat(result.getFailures())
+        .extracting("kind", "id", "reason")
+        .containsExactly(
+            org.assertj.core.groups.Tuple.tuple(
+                KindEnum.AGENCY, "7", "AgencyDeletionIncompleteException"));
+  }
+
+  /** A centre marked by an earlier call is not listed again; its conversations still go. */
+  @Test
+  void cascade_Should_markTheConversationsOfPeopleRegisteredElsewhere_When_noAgencyIsLeft() {
+    when(inviteRevocation.revokeForTenant(TENANT_ID)).thenReturn(new Revoked(0, 0));
+    when(agencyAdminService.findActiveAgencyIdsOfTenant(TENANT_ID)).thenReturn(List.of());
+    when(adviceSeekerTenantMove.findRegisteredElsewhereWithSessionsAt(TENANT_ID))
+        .thenReturn(List.of("u8", "u9"));
+    doThrow(new IllegalStateException("lock"))
+        .when(adviceSeekerTenantMove)
+        .markSessionsAt("u8", TENANT_ID);
+
+    var result = service.cascade(TENANT_ID);
+
+    verify(adviceSeekerTenantMove).markSessionsAt("u9", TENANT_ID);
+    verifyNoInteractions(askerUserAdminFacade);
+    assertThat(result.getAdviceSeekers()).isZero();
+    assertThat(result.getComplete()).isFalse();
+    assertThat(result.getFailures())
+        .extracting("kind", "id")
+        .containsExactly(org.assertj.core.groups.Tuple.tuple(KindEnum.ADVICE_SEEKER, "u8"));
   }
 
   @Test

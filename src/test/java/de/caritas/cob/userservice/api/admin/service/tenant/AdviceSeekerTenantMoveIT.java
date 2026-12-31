@@ -242,6 +242,35 @@ class AdviceSeekerTenantMoveIT {
     order.verify(identity).updateTenant(anna, DELETED);
   }
 
+  /** ORISO-UserService#2046 review: the centre's own cascade missed these conversations. */
+  @Test
+  void conversationsOfPeopleRegisteredElsewhereAreFoundByTheirOwnTraegerAndMarked() {
+    var anna = adviceSeeker();
+    register(anna, OTHER);
+    var left = session(anna, DELETED, LONG_AGO);
+    var stays = session(anna, OTHER, LONG_AGO);
+    var registeredHere = adviceSeeker();
+    session(registeredHere, DELETED, LONG_AGO);
+    var leaving = adviceSeeker();
+    register(leaving, OTHER);
+    session(leaving, DELETED, LONG_AGO);
+    jdbc.update("UPDATE user SET delete_date = ? WHERE user_id = ?", LONG_AGO, leaving);
+
+    assertThat(move.findRegisteredElsewhereWithSessionsAt(DELETED)).containsExactly(anna);
+    move.markSessionsAt(anna, DELETED);
+
+    assertThat(isMarked(left)).isTrue();
+    assertThat(isMarked(stays)).isFalse();
+    assertThat(tenantOf(anna)).isEqualTo(OTHER);
+    assertThat(users.findById(anna).orElseThrow().getDeleteDate()).isNull();
+    assertThat(move.findRegisteredElsewhereWithSessionsAt(DELETED)).isEmpty();
+    verify(identity, never()).updateTenant(anyString(), anyLong());
+  }
+
+  private void register(String userId, long tenantId) {
+    jdbc.update("UPDATE user SET tenant_id = ? WHERE user_id = ?", tenantId, userId);
+  }
+
   private Long belongTo(String userId, long agencyId) {
     var membership = new UserAgency();
     membership.setUser(users.findById(userId).orElseThrow());

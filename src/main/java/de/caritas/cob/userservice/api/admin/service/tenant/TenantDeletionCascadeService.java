@@ -39,13 +39,14 @@ import org.springframework.stereotype.Service;
  * and the counsellors and advice seekers it alone held are marked. Whatever no Beratungsstelle
  * covered is marked after that: counsellors and advice seekers without one, then the agency and
  * Träger admins. An advice seeker whom another Träger still counsels keeps the account, which moves
- * there; only their conversations here go (ORISO-Frontend#3066). Each other child goes through the
- * same path an admin uses to delete it one by one, so logins stop at once and the nightly jobs
+ * there; only their conversations here go (ORISO-Frontend#3066). So do the conversations here of
+ * people registered elsewhere that a Beratungsstelle cascade missed. Each other child goes through
+ * the same path an admin uses to delete it one by one, so logins stop at once and the nightly jobs
  * remove the rest.
  *
  * <p>Not one transaction: every child is marked on its own, and a child that fails is reported and
- * left for the next call. Every step only picks up what is not marked yet, so TenantService can
- * repeat the call every night until nothing is left and the Träger itself can go.
+ * left for the next call. Every step only picks up what is not marked yet. Nothing repeats the call
+ * by itself: the platform admin has to delete the Träger again.
  */
 @Slf4j
 @Service
@@ -116,6 +117,15 @@ public class TenantDeletionCascadeService {
             },
             failures);
     result.adviceSeekers(handled - kept.get());
+    // The Beratungsstelle cascade marks these, but it may have failed, and a Beratungsstelle that
+    // is
+    // marked already is not asked again.
+    markEach(
+        KindEnum.ADVICE_SEEKER,
+        () -> adviceSeekerTenantMove.findRegisteredElsewhereWithSessionsAt(tenantId),
+        Function.identity(),
+        id -> adviceSeekerTenantMove.markSessionsAt(id, tenantId),
+        failures);
     result.agencyAdmins(
         markEach(
             KindEnum.AGENCY_ADMIN,
@@ -132,7 +142,8 @@ public class TenantDeletionCascadeService {
             failures));
     if (!failures.isEmpty()) {
       log.warn(
-          "Träger {}: {} children could not be marked for deletion; retried on the next run",
+          "Träger {}: {} children could not be marked for deletion; nothing retries this until an"
+              + " admin deletes the Träger again",
           tenantId,
           failures.size());
     }

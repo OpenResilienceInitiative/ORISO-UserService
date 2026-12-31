@@ -212,11 +212,22 @@ class AgencyAdviceSeekerUnlinkerTest {
   @Test
   void unlink_Should_keepAccountAndMembership_When_anotherTenantCounselsAtTheUnconfirmedCentre() {
     when(userRepository.findByUserIdForUpdate(USER)).thenReturn(Optional.of(registeredHere()));
+    var tenantOfTheQuestion = new java.util.concurrent.atomic.AtomicReference<Long>();
     when(sessionRepository.hasActiveSessionInAgencyOfAnotherTenant(USER, AGENCY, CENTRE_TENANT))
-        .thenReturn(true);
+        .thenAnswer(
+            call -> {
+              tenantOfTheQuestion.set(TenantContext.getCurrentTenant());
+              return true;
+            });
 
-    assertThat(unlinker.unlink(USER, AGENCY, UNCONFIRMED, NOW)).isEqualTo(new Kept(0));
+    TenantContext.setCurrentTenant(CENTRE_TENANT);
+    try {
+      assertThat(unlinker.unlink(USER, AGENCY, UNCONFIRMED, NOW)).isEqualTo(new Kept(0));
+    } finally {
+      TenantContext.clear();
+    }
 
+    assertThat(tenantOfTheQuestion.get()).isEqualTo(TenantContext.TECHNICAL_TENANT_ID);
     verify(userAgencyRepository, never()).deleteMembershipsOfUserInAgency(any(), any());
   }
 
