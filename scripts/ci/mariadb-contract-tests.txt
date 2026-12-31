@@ -48,3 +48,4 @@ standard UserHardDeleteClaimMariaDbIT
 standard GuestRegistrationTypeQueriesMariaDbIT
 standard StaffAccountDeletionMariaDbIT
 standard ChatRoomStateRepairMariaDbIT
+standard MembersOnlyRevocationMariaDbIT

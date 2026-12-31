@@ -145,6 +145,26 @@ class MembersOnlyRevocationMariaDbIT {
     verifyNoInteractions(roomCleanup);
   }
 
+  /** An appointment room's participation carries the room's chat id, here a case's number. */
+  @Test
+  void anAppointmentRoomParticipationIsNoMemberOfTheCaseWithThatNumber() {
+    chat.setAppointmentRoom(true);
+    chats.save(chat);
+    var counselling = session("retire-2067-asker", "!case-2067:test");
+    var supervision = supervision(counselling);
+    var leaving = participation(counselling.getId(), COLLEAGUE, ParticipantRole.OWNER);
+
+    // Internal chat mail and the hand-over of a case on deletion read participants like this.
+    assertThat(participants.findByChatId(counselling.getId())).isEmpty();
+    assertThat(
+            revocation.keepCaseOnDeletionOf(counselling, consultants.findById(OWNER).orElseThrow()))
+        .isFalse();
+    revocation.revokeAccessOf(chat, leaving);
+
+    assertThat(counselling.getStatus()).isEqualTo(IN_PROGRESS);
+    assertThat(supervision.getIsActive()).isTrue();
+  }
+
   @Test
   void theTechnicalSessionOfTheRoomIsRetired() {
     var technical = session("group-chat-system-2067", ROOM);

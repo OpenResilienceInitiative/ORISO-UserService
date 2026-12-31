@@ -87,7 +87,7 @@ public class MembersOnlyRevocation {
     }
     return TenantContext.supplyAcrossTenants(
         () -> {
-          var supervision = activeSupervisionOf(leaving).orElse(null);
+          var supervision = activeSupervisionOf(series, leaving).orElse(null);
           if (supervision != null) {
             endLocally(supervision);
             sideRoomExit.accept(supervision);
@@ -383,9 +383,15 @@ public class MembersOnlyRevocation {
    * A participant who was added as supervisor of the session reads it through that relation as
    * well; it ends with the participation.
    */
-  private Optional<SessionSupervisor> activeSupervisionOf(GroupChatParticipant leaving) {
-    return supervisorRepository.findBySessionIdAndSupervisorConsultantIdAndIsActiveTrue(
-        leaving.getChatId(), leaving.getConsultantId());
+  private Optional<SessionSupervisor> activeSupervisionOf(
+      Chat series, GroupChatParticipant leaving) {
+    return sessionRepository
+        .findById(leaving.getChatId())
+        .filter(session -> isTechnicalSessionOf(series, session))
+        .flatMap(
+            session ->
+                supervisorRepository.findBySessionIdAndSupervisorConsultantIdAndIsActiveTrue(
+                    leaving.getChatId(), leaving.getConsultantId()));
   }
 
   private void end(SessionSupervisor supervision) {
