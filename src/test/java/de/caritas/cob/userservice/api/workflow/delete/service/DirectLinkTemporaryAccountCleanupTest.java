@@ -21,6 +21,7 @@ import de.caritas.cob.userservice.api.model.User;
 import de.caritas.cob.userservice.api.port.out.AgencyInviteLinkRepository;
 import de.caritas.cob.userservice.api.port.out.IdentityAccountRemover;
 import de.caritas.cob.userservice.api.port.out.MatrixCallBindingRepository;
+import de.caritas.cob.userservice.api.port.out.MediaAiConsentRepository;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
 import de.caritas.cob.userservice.api.port.out.UserRepository;
 import de.caritas.cob.userservice.api.service.matrix.CallIdentityErasure;
@@ -58,6 +59,7 @@ class DirectLinkTemporaryAccountCleanupTest {
   @Mock private CallIdentityErasure callIdentityErasure;
 
   @Mock private AgencyInviteLinkRepository links;
+  @Mock private MediaAiConsentRepository mediaAiConsents;
   @Spy private TemporaryAccountExpiryPolicy expiryPolicy = new TemporaryAccountExpiryPolicy();
   @InjectMocks private DirectLinkTemporaryAccountCleanup cleanup;
   private User user;
@@ -126,6 +128,13 @@ class DirectLinkTemporaryAccountCleanupTest {
 
     verify(matrix, never()).submitRedaction(anyString(), anyList());
     assertThat(user.getTemporaryAccountSnapshot().getDeletedAt()).isEqualTo(NOW);
+  }
+
+  @Test
+  void theGuestsMediaAiConsentsGoAlthoughTheAccountRowStays() {
+    assertThat(cleanup.delete(USER_ID, NOW)).isEmpty();
+
+    verify(mediaAiConsents).deleteByUserId(USER_ID);
   }
 
   private void sharedCallEndingAt(LocalDateTime ended) {
