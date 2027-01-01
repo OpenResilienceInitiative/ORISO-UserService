@@ -1,4 +1,4 @@
-FROM eclipse-temurin:21-jre@sha256:273396ed5998598ed1091e8d72711c2d36980a0e65103859c55a4e977a41ffd3
+FROM eclipse-temurin:21-jre@sha256:29a28010cbba870b62ada5c495c258393aef8476c9ba886059de4901024bbd6b
 # Pebble is Canonical's service manager shipped with the Ubuntu base image.
 # It is unused by this single-process Java runtime and carries fixable
 # HIGH Go stdlib/x-net CVEs, so it is removed from the final filesystem.
